@@ -14,4 +14,4 @@ export const params = {
   address: __t.string(),
   payload: __t.byteArray(),
 };
-export const returnType = __t.unit()
+export const returnType = __t.option(__t.string())

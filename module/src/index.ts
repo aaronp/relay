@@ -174,12 +174,13 @@ export const setTopicKeys = spacetimedb.reducer(
 
 export const send = spacetimedb.procedure(
   { address: t.string(), payload: t.array(t.u8()) },
-  t.unit(),
+  // Returns the error text (or undefined on success) instead of throwing: a procedure throw is reported by
+  // the host as a module-instance "fatal error" (HTTP 500), not an ordinary rejection.
+  t.option(t.string()),
   (ctx, { address, payload }) => {
     const addr = parseAddress(address);
-    if (!addr) throw new SenderError(`invalid name "${address}"`);
-    if (payload.length > MAX_PAYLOAD)
-      throw new SenderError(`payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`);
+    if (!addr) return `invalid name "${address}"`;
+    if (payload.length > MAX_PAYLOAD) return `payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`;
 
     // HTTP can't run inside a transaction: decide, fetch, then commit.
     const need = ctx.withTx(tx => ({
@@ -191,7 +192,7 @@ export const send = spacetimedb.procedure(
     if (need.read) fetched.push({ action: 'read', keys: fetchList(ctx, address, 'read') });
 
     // Returns the denial instead of throwing so the fetched lists (denials included) stay cached.
-    const denied = ctx.withTx(tx => {
+    return ctx.withTx(tx => {
       for (const f of fetched) upsertAcl(tx.db, { key: aclKey(address, f.action), keys: f.keys, fetchedAt: tx.timestamp });
       const who = tx.db.session.identity.find(tx.sender)?.address;
       if (!allowed(tx.db, address, 'write', who)) return `write to ${address} is not permitted`;
@@ -216,10 +217,8 @@ export const send = spacetimedb.procedure(
         digest: bytesToHex(sha256(Uint8Array.from(payload))),
         payload,
       });
-      return null;
+      return undefined;
     });
-    if (denied) throw new SenderError(denied);
-    return {};
   }
 );
 
