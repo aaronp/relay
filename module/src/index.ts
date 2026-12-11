@@ -173,6 +173,7 @@ export const setConfig = spacetimedb.reducer(
   (ctx, args) => {
     const cfg = getConfig(ctx.db);
     if (!isAdmin(ctx.db, ctx.sender)) throw new SenderError('admin only');
+    if (args.cacheSecs > 86400) throw new SenderError('cacheSecs must be 0–86400');
     if (args.permissionUrl !== cfg.permissionUrl)
       for (const r of [...ctx.db.acl.iter()]) ctx.db.acl.key.delete(r.key);
     ctx.db.config.id.update({ ...cfg, ...args });

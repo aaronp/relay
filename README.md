@@ -2,7 +2,7 @@
 
 Topics on [SpacetimeDB](https://spacetimedb.com) with key-based access. You identify with a secp256k1 key
 (your identity is its EVM address) and each topic's read and write permissions are lists of addresses, set
-by the module publisher, optionally served from a URL. Messages are opaque bytes in an envelope:
+by the module publisher or an admin, optionally served from a URL. Messages are opaque bytes in an envelope:
 `{ id, group, topic, sentAt, sender, digest, payload }`. The server sets `sentAt`, `sender` (your address) and
 `digest` (SHA-256 hex of the payload). Topics appear when something is first sent to them.
 
@@ -207,7 +207,7 @@ a terminal, the CLI also checks npm at most once a day and says when a newer ver
 bun install -g @pritzlaff/relay-cli
 relay --version
 
-# Point it at a server, and make a key (then ask the publisher to grant its address, see "Permissions").
+# Point it at a server, and make a key (then ask the publisher or an admin to grant its address, see "Permissions").
 export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
 relay key new
 relay key show

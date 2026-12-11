@@ -9,6 +9,7 @@ export function AdminPane({ client }: { client: Client }) {
   const { admin } = client;
   const [url, setUrl] = useState('');
   const [cache, setCache] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [topics, setTopics] = useState<AdminTopic[]>([]);
   const [sel, setSel] = useState<string>();
   const [read, setRead] = useState('');
@@ -25,6 +26,7 @@ export function AdminPane({ client }: { client: Client }) {
       const c = await admin.config();
       setUrl(c.permissionUrl);
       setCache(String(c.cacheSecs));
+      setLoaded(true);
     });
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -35,9 +37,10 @@ export function AdminPane({ client }: { client: Client }) {
     setRead((t.read ?? []).join('\n'));
     setWrite((t.write ?? []).join('\n'));
   }
-  const saveKeys = (r: string[], w: string[]) => keys.run(async () => {
+  const saveKeys = (r: string[], w: string[], clear = false) => keys.run(async () => {
     await admin.setTopicKeys(sel!, 'read', r);
     await admin.setTopicKeys(sel!, 'write', w);
+    if (clear) { setRead(''); setWrite(''); }
     await refresh();
     return 'saved';
   });
@@ -48,8 +51,10 @@ export function AdminPane({ client }: { client: Client }) {
       <Field label="Permission URL" value={url} onChange={setUrl} placeholder="https://…/{topic}/{action}" />
       <Field label="Cache secs" value={cache} onChange={setCache} />
       <div className="row">
-        <button disabled={cfg.busy} onClick={() => cfg.run(async () => {
-          await admin.setConfig(url.trim(), Number(cache));
+        <button disabled={cfg.busy || !loaded} onClick={() => cfg.run(async () => {
+          const n = cache.trim() === '' ? NaN : Number(cache);
+          if (!Number.isInteger(n) || n < 0 || n > 86400) throw new Error('cacheSecs must be 0–86400');
+          await admin.setConfig(url.trim(), n);
           return 'saved';
         })}>Save</button>
       </div>
@@ -79,7 +84,7 @@ export function AdminPane({ client }: { client: Client }) {
             <textarea rows={4} value={write} onChange={e => setWrite(e.target.value)} /></label>
           <div className="row">
             <button disabled={keys.busy} onClick={() => saveKeys(lines(read), lines(write))}>Save</button>
-            <button disabled={keys.busy} onClick={() => { setRead(''); setWrite(''); saveKeys([], []); }}>Use URL</button>
+            <button disabled={keys.busy} onClick={() => saveKeys([], [], true)}>Use URL</button>
           </div>
           <Status a={keys} />
         </fieldset>
