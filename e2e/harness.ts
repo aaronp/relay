@@ -31,6 +31,9 @@ export async function setup() {
     /** Sets the fixed key list for (topic, action) as the publisher; [] removes it. */
     keys: (topic: string, action: 'read' | 'write', list: string[]) =>
       void admin('set_topic_keys', JSON.stringify(topic), JSON.stringify(action), JSON.stringify(list)),
+    /** Adds / removes an admin address as the publisher; throws with the module's error text. */
+    addAdmin: (address: string) => void admin('add_admin', JSON.stringify(address)),
+    removeAdmin: (address: string) => void admin('remove_admin', JSON.stringify(address)),
     /** A connection proven with a fresh secp256k1 key. */
     async user() {
       const client = track(await connect({ uri: URI, db, signer: privateKeySigner(generatePrivateKey()) }));

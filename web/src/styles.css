@@ -57,3 +57,9 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 .sender { font-weight: 600; margin-right: 6px; }
 .text { white-space: pre-wrap; word-break: break-word; }
 .live { color: var(--ok); font-size: 12px; font-weight: normal; }
+
+textarea { font: 12px ui-monospace, monospace; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 3px 6px; }
+tbody tr { cursor: pointer; }
+tbody tr.selected { outline: 1px solid var(--accent); }

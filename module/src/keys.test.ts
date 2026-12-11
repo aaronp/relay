@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { fillUrl, listAllows, loginText, parseKeyList, recoverAddress } from './keys';
+import { fillUrl, listAllows, loginText, normalizeAddress, parseKeyList, recoverAddress } from './keys';
 
 // web3.js docs vector: key 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
 const ADDR = '0x2c7536e3605d9c16a7a3d7b1898e529396a65c23';
@@ -28,4 +28,11 @@ test('listAllows', () => {
   expect(listAllows(['0xabc'], '0xabc')).toBe(true);
   expect(listAllows(['0xabc'], undefined)).toBe(false);
   expect(listAllows([], '0xabc')).toBe(false);
+});
+
+test('normalizeAddress', () => {
+  const a = '0x' + 'aB'.repeat(20);
+  expect(normalizeAddress(` ${a} `)).toBe(a.toLowerCase());
+  expect(normalizeAddress('bob')).toBeNull();
+  expect(normalizeAddress('0x123')).toBeNull();
 });

@@ -12,7 +12,7 @@ import { Identity, ScheduleAt, TimeDuration, Timestamp } from 'spacetimedb';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { parseAddress } from './policy';
-import { fillUrl, listAllows, loginText, normalizeKeys, parseKeyList, recoverAddress } from './keys';
+import { fillUrl, listAllows, loginText, normalizeAddress, normalizeKeys, parseKeyList, recoverAddress } from './keys';
 
 const MAX_PAYLOAD = 65536;
 const REFRESH_MICROS = 15_000_000n;
@@ -75,6 +75,14 @@ const message = table(
   }
 );
 
+// Addresses (lowercased 0x) allowed to manage the relay besides the publisher.
+const admin = table({ name: 'admin' }, { address: t.string().primaryKey() });
+
+const topicStats = table(
+  { name: 'topic_stats' },
+  { topicId: t.u64().primaryKey(), messages: t.u64(), bytes: t.u64() }
+);
+
 const refreshTimer = table(
   { name: 'refresh_timer' },
   {
@@ -83,7 +91,7 @@ const refreshTimer = table(
   }
 );
 
-const spacetimedb = schema({ config, session, acl, topicKeys, topic, message, refreshTimer });
+const spacetimedb = schema({ config, session, acl, topicKeys, topic, message, admin, topicStats, refreshTimer });
 export default spacetimedb;
 
 type S = InferSchema<typeof spacetimedb>;
@@ -93,6 +101,13 @@ type AclRow = { key: string; keys: string[]; fetchedAt: Timestamp };
 
 const aclKey = (topic: string, action: Action) => `${action} ${topic}`;
 const getConfig = (db: Db) => db.config.id.find(0)!;
+
+/** The publisher, or a connection whose proven address is in `admin`. */
+const isAdmin = (db: Db, sender: Identity) => {
+  if (sender.isEqual(getConfig(db).publisher)) return true;
+  const who = db.session.identity.find(sender)?.address;
+  return who !== undefined && !!db.admin.address.find(who);
+};
 
 /** Fixed keys win; else the cached URL list; else nobody. */
 function keyListFor(db: Db, topic: string, action: Action): string[] {
@@ -157,7 +172,8 @@ export const setConfig = spacetimedb.reducer(
   { permissionUrl: t.string(), cacheSecs: t.u32() },
   (ctx, args) => {
     const cfg = getConfig(ctx.db);
-    if (!ctx.sender.isEqual(cfg.publisher)) throw new SenderError('publisher only');
+    if (!isAdmin(ctx.db, ctx.sender)) throw new SenderError('admin only');
+    if (args.cacheSecs > 86400) throw new SenderError('cacheSecs must be 0–86400');
     if (args.permissionUrl !== cfg.permissionUrl)
       for (const r of [...ctx.db.acl.iter()]) ctx.db.acl.key.delete(r.key);
     ctx.db.config.id.update({ ...cfg, ...args });
@@ -174,7 +190,7 @@ export const setLogin = spacetimedb.reducer({ host: t.string(), db: t.string() }
 export const setTopicKeys = spacetimedb.reducer(
   { topic: t.string(), action: t.string(), keys: t.array(t.string()) },
   (ctx, { topic, action, keys }) => {
-    if (!ctx.sender.isEqual(getConfig(ctx.db).publisher)) throw new SenderError('publisher only');
+    if (!isAdmin(ctx.db, ctx.sender)) throw new SenderError('admin only');
     if (!parseAddress(topic)) throw new SenderError(`invalid name "${topic}"`);
     if (action !== 'read' && action !== 'write') throw new SenderError('action must be read or write');
     const key = aclKey(topic, action);
@@ -185,6 +201,31 @@ export const setTopicKeys = spacetimedb.reducer(
     else ctx.db.topicKeys.insert({ key, keys: list });
   }
 );
+
+const publisherAddress = (ctx: { db: Db; sender: Identity }, address: string) => {
+  if (!ctx.sender.isEqual(getConfig(ctx.db).publisher)) throw new SenderError('publisher only');
+  return normalizeAddress(address) ?? (() => { throw new SenderError(`invalid address "${address}"`); })();
+};
+
+export const addAdmin = spacetimedb.reducer({ address: t.string() }, (ctx, { address }) => {
+  const a = publisherAddress(ctx, address);
+  if (!ctx.db.admin.address.find(a)) ctx.db.admin.insert({ address: a });
+});
+
+export const removeAdmin = spacetimedb.reducer({ address: t.string() }, (ctx, { address }) => {
+  ctx.db.admin.address.delete(publisherAddress(ctx, address));
+});
+
+/** Makes a topic exist before its first message. */
+export const createTopic = spacetimedb.reducer({ address: t.string() }, (ctx, { address }) => {
+  if (!isAdmin(ctx.db, ctx.sender)) throw new SenderError('admin only');
+  const addr = parseAddress(address);
+  if (!addr) throw new SenderError(`invalid name "${address}"`);
+  if (ctx.db.topic.address.find(address)) return;
+  ctx.db.topic.insert({
+    id: 0n, address, groupName: addr.group, name: addr.topic, createdAt: ctx.timestamp, lastMessageAt: ctx.timestamp,
+  });
+});
 
 export const send = spacetimedb.procedure(
   { address: t.string(), payload: t.array(t.u8()) },
@@ -246,6 +287,10 @@ export const send = spacetimedb.procedure(
         digest: bytesToHex(sha256(Uint8Array.from(payload))),
         payload,
       });
+      const st = tx.db.topicStats.topicId.find(tp.id);
+      const row = { topicId: tp.id, messages: (st?.messages ?? 0n) + 1n, bytes: (st?.bytes ?? 0n) + BigInt(payload.length) };
+      if (st) tx.db.topicStats.topicId.update(row);
+      else tx.db.topicStats.insert(row);
       return undefined;
     });
   }
@@ -294,4 +339,33 @@ export const myMessages = spacetimedb.view(
       .filter(tp => allowed(ctx.db, tp.address, 'read', who))
       .flatMap(tp => [...ctx.db.message.topicId.filter(tp.id)]);
   }
+);
+
+// Admin views: empty unless the caller is an admin.
+export const amAdmin = spacetimedb.view(
+  { name: 'am_admin', public: true },
+  t.option(admin.rowType),
+  ctx => {
+    if (ctx.sender.isEqual(getConfig(ctx.db).publisher)) return { address: 'publisher' };
+    const who = ctx.db.session.identity.find(ctx.sender)?.address;
+    return (who && ctx.db.admin.address.find(who)) || undefined;
+  }
+);
+
+export const adminConfig = spacetimedb.view(
+  { name: 'admin_config', public: true },
+  t.option(config.rowType),
+  ctx => (isAdmin(ctx.db, ctx.sender) ? getConfig(ctx.db) : undefined)
+);
+
+export const adminTopicKeys = spacetimedb.view(
+  { name: 'admin_topic_keys', public: true },
+  t.array(topicKeys.rowType),
+  ctx => (isAdmin(ctx.db, ctx.sender) ? [...ctx.db.topicKeys.iter()] : [])
+);
+
+export const adminTopicStats = spacetimedb.view(
+  { name: 'admin_topic_stats', public: true },
+  t.array(topicStats.rowType),
+  ctx => (isAdmin(ctx.db, ctx.sender) ? [...ctx.db.topicStats.iter()] : [])
 );

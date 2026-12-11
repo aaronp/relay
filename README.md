@@ -2,7 +2,7 @@
 
 Topics on [SpacetimeDB](https://spacetimedb.com) with key-based access. You identify with a secp256k1 key
 (your identity is its EVM address) and each topic's read and write permissions are lists of addresses, set
-by the module publisher, optionally served from a URL. Messages are opaque bytes in an envelope:
+by the module publisher or an admin, optionally served from a URL. Messages are opaque bytes in an envelope:
 `{ id, group, topic, sentAt, sender, digest, payload }`. The server sets `sentAt`, `sender` (your address) and
 `digest` (SHA-256 hex of the payload). Topics appear when something is first sent to them.
 
@@ -49,7 +49,7 @@ in `localStorage` on first load, shows the address, and has **Replace key**.
 
 Actions are `read` and `write`. Each `(topic, action)` has a list of addresses. Topics are addressed
 `group.topic` (names `^[a-z0-9][a-z0-9_-]{0,63}$`, max payload 64 KiB). Only the identity that published the
-module can change permissions.
+module, or an admin (see "Admins"), can change permissions.
 
 ```sh
 # fixed keys for one topic and action; "*" means anyone, including unproven connections
@@ -70,8 +70,24 @@ spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["*"
   empty list, so access is denied (and that answer is cached too).
 
 Module API: reducers `prove({ address, signature })` (the client calls it for you), publisher-only
-`set_login(host, db)`, `set_config(permissionUrl, cacheSecs)` and `set_topic_keys(topic, action, keys)`, and the
-`send` procedure.
+`set_login(host, db)`, `add_admin(address)` and `remove_admin(address)`, admin-only `set_config(permissionUrl, cacheSecs)`,
+`set_topic_keys(topic, action, keys)` and `create_topic(address)`, and the `send` procedure. Admins also get the
+views `am_admin`, `admin_config`, `admin_topic_keys` and `admin_topic_stats`; `client.admin` wraps them all.
+
+## Admins
+
+The publisher is always an admin. It can name more admins by address; an admin proves its key as usual and can then
+change the config and topic keys, create topics and see per-topic message counts, which the web Admin pane does
+for you. Only the publisher adds or removes admins:
+
+```sh
+make ensure-admin             # key in .env.live (made once), made admin, address printed; paste RELAY_ADMIN_KEY into the UI
+make admin-add ADDR=0x…      # on DEPLOY_SERVER/DEPLOY_DB; add LOCAL=1 for SERVER/DB
+make admin-remove ADDR=0x…
+make admin-list
+```
+
+Removal applies to open connections immediately.
 
 ## Run locally
 
@@ -192,7 +208,7 @@ a terminal, the CLI also checks npm at most once a day and says when a newer ver
 bun install -g @pritzlaff/relay-cli
 relay --version
 
-# Point it at a server, and make a key (then ask the publisher to grant its address, see "Permissions").
+# Point it at a server, and make a key (then ask the publisher or an admin to grant its address, see "Permissions").
 export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
 relay key new
 relay key show

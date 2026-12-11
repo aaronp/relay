@@ -2,3 +2,4 @@ node_modules
 dist
 .superpowers
 .spacetime-data/
+.env*
