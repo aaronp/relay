@@ -25,17 +25,21 @@ test('a signature over another identity is rejected', async () => {
   expect(other).not.toBe(c.conn.identity!.toHexString());
   const signer = privateKeySigner(generatePrivateKey());
   const signature = await signer.signMessage(loginText(other));
-  // ecrecover over this connection's login text yields an unrelated address, so the replay can't claim the signer's.
-  // (The server can't tell it apart from a valid proof of that unrelated address, so it doesn't say `bad signature`.)
-  await c.conn.reducers.prove({ signature });
-  const got = await sessionAddress(c);
-  expect(got).toMatch(/^0x[0-9a-f]{40}$/);
-  expect(got).not.toBe(signer.address);
+  await expect(c.conn.reducers.prove({ address: signer.address, signature })).rejects.toThrow('bad signature');
+  expect(await sessionAddress(c)).toBe(undefined);
+});
+
+test('a correct signature with a different claimed address is rejected', async () => {
+  const c = await env.anon();
+  const signature = await privateKeySigner(generatePrivateKey()).signMessage(loginText(c.conn.identity!.toHexString()));
+  const address = privateKeySigner(generatePrivateKey()).address;
+  await expect(c.conn.reducers.prove({ address, signature })).rejects.toThrow('bad signature');
+  expect(await sessionAddress(c)).toBe(undefined);
 });
 
 test('failed re-prove keeps the session', async () => {
   const { client, address } = await env.user();
-  await expect(client.conn.reducers.prove({ signature: '0xjunk' })).rejects.toThrow('bad signature');
+  await expect(client.conn.reducers.prove({ address, signature: '0xjunk' })).rejects.toThrow('bad signature');
   expect(await sessionAddress(client)).toBe(address);
 });
 

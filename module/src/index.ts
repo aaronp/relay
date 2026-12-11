@@ -134,14 +134,16 @@ export const onDisconnect = spacetimedb.clientDisconnected(ctx => {
   ctx.db.session.identity.delete(ctx.sender);
 });
 
-export const prove = spacetimedb.reducer({ signature: t.string() }, (ctx, { signature }) => {
-  let address: string;
+export const prove = spacetimedb.reducer({ address: t.string(), signature: t.string() }, (ctx, { address, signature }) => {
+  let recovered: string;
   try {
-    address = recoverAddress(loginText(ctx.sender.toHexString()), signature);
+    recovered = recoverAddress(loginText(ctx.sender.toHexString()), signature);
   } catch {
     throw new SenderError('bad signature');
   }
-  const row = { identity: ctx.sender, address };
+  // A signature over another text still recovers *some* address; only the claimed one counts.
+  if (recovered !== address.trim().toLowerCase()) throw new SenderError('bad signature');
+  const row = { identity: ctx.sender, address: recovered };
   if (ctx.db.session.identity.find(ctx.sender)) ctx.db.session.identity.update(row);
   else ctx.db.session.insert(row);
 });

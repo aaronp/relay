@@ -11,5 +11,6 @@ import {
 } from "spacetimedb";
 
 export default {
+  address: __t.string(),
   signature: __t.string(),
 };

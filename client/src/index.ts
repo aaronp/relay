@@ -104,7 +104,10 @@ export class Client {
     lost = () => client.#lost();
     if (opts.signer) {
       try {
-        await conn.reducers.prove({ signature: await opts.signer.signMessage(loginText(conn.identity!.toHexString())) });
+        await conn.reducers.prove({
+          address: opts.signer.address,
+          signature: await opts.signer.signMessage(loginText(conn.identity!.toHexString())),
+        });
       } catch (e) {
         client.close();
         throw e;
