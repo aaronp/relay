@@ -19,7 +19,8 @@ export function App() {
     let cancelled = false;
     let c: Client | undefined;
     setConnection('connecting');
-    connect({ uri: settings.server, db: settings.db, signer: privateKeySigner(loadKey()) }).then(conn => {
+    // signer built inside the chain so a bad stored key becomes a `connect failed:` notice
+    Promise.resolve().then(() => connect({ uri: settings.server, db: settings.db, signer: privateKeySigner(loadKey()) })).then(conn => {
       if (cancelled) return conn.close();
       c = conn;
       setClient(conn);

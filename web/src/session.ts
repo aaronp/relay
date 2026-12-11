@@ -1,5 +1,5 @@
 // Settings + the local secp256k1 key in localStorage (dev tool).
-import { generatePrivateKey } from '@pritzlaff/relay-client';
+import { generatePrivateKey, privateKeySigner } from '@pritzlaff/relay-client';
 
 export type Settings = { server: string; db: string };
 
@@ -34,5 +34,6 @@ export function loadKey(): string {
 
 export function saveKey(hex: string): void {
   if (!/^(0x)?[0-9a-fA-F]{64}$/.test(hex)) throw new Error('invalid key');
+  try { privateKeySigner(hex); } catch { throw new Error('invalid key'); } // not a valid curve scalar
   write({ key: hex });
 }

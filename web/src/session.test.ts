@@ -23,3 +23,8 @@ test('saveKey rejects malformed keys', () => {
   saveKey('c'.repeat(64));
   expect(loadKey()).toBe('c'.repeat(64));
 });
+
+test('saveKey rejects a curve-invalid key', () => {
+  expect(() => saveKey('0x' + '0'.repeat(64))).toThrow('invalid key');
+  expect(() => saveKey('0x' + 'f'.repeat(64))).toThrow('invalid key');
+});
