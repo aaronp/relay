@@ -44,6 +44,7 @@ export function ConnectionPane({ settings, onSettings, address, connection, noti
 
       <Field label="Replace key (0x + 64 hex)" value={newKey} onChange={setNewKey} placeholder="0x…" />
       <button disabled={replace.busy || !newKey.trim()} onClick={() => replace.run(async () => {
+        if (!confirm('Replace your key? Read/write grants to your current address stop working for the new one.')) return;
         onReplaceKey(newKey.trim());
         setNewKey('');
         return 'key replaced';

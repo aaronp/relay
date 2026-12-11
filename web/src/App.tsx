@@ -13,7 +13,7 @@ export function App() {
   const [session, setSession] = useState(0); // bump to (re)connect
   const [group, setGroup] = useState('');
   const [topics, setTopics] = useState<TopicInfo[]>([]);
-  const [selected, setSelected] = useState<TopicInfo>();
+  const [selected, setSelected] = useState<{ address: string }>();
 
   useEffect(() => {
     let cancelled = false;

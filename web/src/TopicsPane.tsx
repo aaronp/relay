@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Client, TopicInfo } from '@pritzlaff/relay-client';
 import { Field, Status, useAction } from './ui';
 
@@ -8,11 +9,13 @@ type Props = {
   topics: TopicInfo[];
   onTopics: (t: TopicInfo[]) => void;
   selected?: string;
-  onSelect: (t: TopicInfo) => void;
+  /** A loaded topic, or just an address typed in (which may not exist yet). */
+  onSelect: (t: { address: string }) => void;
 };
 
 export function TopicsPane({ client, group, onGroup, topics, onTopics, selected, onSelect }: Props) {
   const load = useAction();
+  const [address, setAddress] = useState('');
 
   return (
     <section className="pane">
@@ -35,7 +38,11 @@ export function TopicsPane({ client, group, onGroup, topics, onTopics, selected,
         ))}
         {!topics.length && <li className="muted">no topics loaded</li>}
       </ul>
-      <p className="muted">Topics appear once something is sent to them.</p>
+      <p className="muted">Topics appear once something is sent to them. To send the first message, open it by address.</p>
+      <form className="row" onSubmit={e => { e.preventDefault(); if (address.trim()) onSelect({ address: address.trim() }); }}>
+        <input className="grow" value={address} onChange={e => setAddress(e.target.value)} placeholder="group.topic" aria-label="Topic address" />
+        <button type="submit" disabled={!address.trim()}>Open</button>
+      </form>
     </section>
   );
 }

@@ -67,3 +67,10 @@ test('server error goes to stderr with exit 1', async () => {
   expect(r.code).toBe(1);
   expect(r.stderr).toContain('write to g.t is not permitted');
 });
+
+test('a missing --key file is an error', async () => {
+  const missing = join(HOME, 'nope');
+  const r = await relay('send', '--topic', 'cli.t', '-m', 'x', '--key', missing);
+  expect(r.code).toBe(1);
+  expect(r.stderr).toContain(`key file ${missing} not found`);
+});

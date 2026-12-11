@@ -52,3 +52,11 @@ test('payload size limits', async () => {
   await client.send('g.big', new Uint8Array(65536));
   await expect(client.send('g.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
 });
+
+test('removing a write key stops sends', async () => {
+  const { client, address } = await env.user();
+  env.keys('cut.t', 'write', [address]);
+  await client.send('cut.t', enc('ok'));
+  env.keys('cut.t', 'write', []);
+  await expect(client.send('cut.t', enc('no'))).rejects.toThrow('write to cut.t is not permitted');
+});

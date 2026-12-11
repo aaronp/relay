@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from 'node:util';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { connect, generatePrivateKey, privateKeySigner, setLogLevel, type Client, type Envelope } from '@pritzlaff/relay-client';
 import { displayText, parseAfter, parseTopicAddr } from './args';
@@ -35,12 +35,24 @@ const need = (v: string | undefined, flag: string) => {
   return v;
 };
 
-const readKey = (cfg: Config) => existsSync(cfg.keyFile) ? readFileSync(cfg.keyFile, 'utf8').trim() : undefined;
+/** The key file's signer, or undefined if the file doesn't exist. */
+function loadSigner(cfg: Config) {
+  if (!existsSync(cfg.keyFile)) return undefined;
+  try {
+    return privateKeySigner(readFileSync(cfg.keyFile, 'utf8').trim());
+  } catch (e) {
+    throw new Error(`invalid key file ${cfg.keyFile}: ${e instanceof Error ? e.message : e}`);
+  }
+}
 
-/** Proven with the key file's signer when it exists, else unproven. */
+/** Proven with the key file's signer. A missing default key file connects unproven; a missing --key / RELAY_KEY_FILE is an error. */
 function client(cfg: Config): Promise<Client> {
-  const k = readKey(cfg);
-  return connect({ uri: cfg.server, db: cfg.db, signer: k ? privateKeySigner(k) : undefined });
+  const signer = loadSigner(cfg);
+  if (!signer) {
+    if (o.key ?? process.env.RELAY_KEY_FILE) throw new Error(`key file ${cfg.keyFile} not found`);
+    console.error(`no key file at ${cfg.keyFile}; connecting unproven (run "relay key new")`);
+  }
+  return connect({ uri: cfg.server, db: cfg.db, signer });
 }
 
 function printMessage(e: Envelope, json?: boolean) {
@@ -63,14 +75,15 @@ async function run(): Promise<number> {
     if (sub === 'new') {
       if (existsSync(cfg.keyFile) && !o.force) throw new Error(`key file ${cfg.keyFile} exists (use --force)`);
       mkdirSync(dirname(cfg.keyFile), { recursive: true, mode: 0o700 });
-      writeFileSync(cfg.keyFile, generatePrivateKey() + '\n', { mode: 0o600 });
-      chmodSync(cfg.keyFile, 0o600); // mode above is ignored when overwriting
+      // Remove first: mode only applies to a new file, so the key never lands in a looser-mode one.
+      rmSync(cfg.keyFile, { force: true });
+      writeFileSync(cfg.keyFile, generatePrivateKey() + '\n', { mode: 0o600, flag: 'wx' });
       return 0;
     }
     if (sub === 'show') {
-      const k = readKey(cfg);
-      if (!k) throw new Error(`no key file at ${cfg.keyFile} (run "relay key new")`);
-      console.log(privateKeySigner(k).address.toLowerCase());
+      const signer = loadSigner(cfg);
+      if (!signer) throw new Error(`no key file at ${cfg.keyFile} (run "relay key new")`);
+      console.log(signer.address.toLowerCase());
       return 0;
     }
     throw new Error(`unknown command "key ${sub ?? ''}"\n${USAGE}`);

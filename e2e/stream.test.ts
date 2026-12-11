@@ -123,3 +123,18 @@ test('adding an unknown topic reports an error', async () => {
   expect(errs[0]).toBe('no such topic g.nope');
   expect(s.topics).toEqual([]);
 });
+
+test("adding a topic you can't read delivers nothing and raises no error", async () => {
+  const addr = await topic('hidden');
+  env.keys(addr, 'read', [writerAddress]);
+  const got: string[] = [];
+  const errs: string[] = [];
+  const s = (await reader()).stream(e => got.push(text(e)), e => errs.push(e.message));
+  s.add(addr);
+  await writer.send(addr, enc('still hidden'));
+  await Bun.sleep(500);
+  expect(got).toEqual([]);
+  expect(errs).toEqual([]);
+  expect(s.topics).toEqual([addr]);
+  s.close();
+});

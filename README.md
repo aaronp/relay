@@ -21,9 +21,21 @@ by the module publisher, optionally served from a URL. Messages are opaque bytes
 ## Keys
 
 Your identity is a secp256k1 key. The address is the lowercased `0x` EVM address. On connect the client
-signs `relay login\nidentity: <connection identity>` (EIP-191 `personal_sign`) and calls `prove`, so the
-module knows which address the connection owns. Without a key the connection is unproven and only matches
-lists that contain `"*"`.
+signs this text (EIP-191 `personal_sign`) and calls `prove`, so the module knows which address the connection
+owns:
+
+```
+relay login
+host: <host[:port] the client dialled, lowercased, e.g. maincloud.spacetimedb.com or 127.0.0.1:3025>
+db: <database name the client connected to>
+identity: <connection identity hex>
+```
+
+`host` and `db` come from the client's own settings, not from the server, so a signature only works on the relay
+you meant to connect to. That makes it safe to use one key with several servers: a hostile server can't replay
+your login on another relay. The module checks the text against its own `host` and `db`, which the publisher sets
+once per deployment with `set_login` (`make dev` and `make deploy` do it). Until it is set, `prove` fails with
+`login not configured`. Without a key the connection is unproven and only matches lists that contain `"*"`.
 
 ```sh
 relay key new          # writes ~/.config/relay/key (mode 0600); --force replaces it
@@ -52,19 +64,22 @@ spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["*"
   200 with a JSON array of address strings, e.g. `["0xabc…","*"]`.
 - Fixed keys for a `(topic, action)` override the URL.
 - The last argument, `cacheSecs`, is required (start with 60). It is how long a URL answer is cached. It is the delay before a
-  revocation takes effect. Changing the URL clears the cache.
+  revocation takes effect. Read lists are re-fetched by a 15 s timer, so a read revocation takes at least 15 s
+  even when `cacheSecs` is lower. Changing the URL clears the cache.
 - Fetches time out after 5 s. A timeout, non-200 status, or anything but a JSON array of strings counts as an
   empty list, so access is denied (and that answer is cached too).
 
 Module API: reducers `prove({ address, signature })` (the client calls it for you), publisher-only
-`set_config(permissionUrl, cacheSecs)` and `set_topic_keys(topic, action, keys)`, and the `send` procedure.
+`set_login(host, db)`, `set_config(permissionUrl, cacheSecs)` and `set_topic_keys(topic, action, keys)`, and the
+`send` procedure.
 
 ## Run locally
 
 ```sh
 bun install
 spacetime server add --url http://127.0.0.1:3025 relay-local --no-fingerprint   # once
-make dev        # starts SpacetimeDB on 127.0.0.1:3025 in the background (data + logs in .spacetime-data/), publishes
+make dev        # starts SpacetimeDB on 127.0.0.1:3025 in the background (data + logs in .spacetime-data/), publishes,
+                # and runs set_login '"127.0.0.1:3025"' '"aaronp-relay"'
 make status     # what is running; make stop stops it all
 
 export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
@@ -95,7 +110,8 @@ make ui      # then open http://127.0.0.1:5173
 
 - On first load it generates a key in `localStorage` and shows the address. **Replace key** swaps it.
   Grant that address read/write with `set_topic_keys` as above.
-- Topics appear once something has been sent to them.
+- Topics appear once something has been sent to them. To send the first message, type its address under
+  the topic list and click **Open**.
 - SpacetimeDB URL and database changes apply when you click **Reconnect**.
 
 ### Hosted on GitHub Pages
@@ -112,23 +128,26 @@ which holds the generated key. That's fine for a test page. For anything real, u
 
 ```sh
 bun run test        # unit tests (+ client build and a browser-safety check)
-bun run test:e2e    # needs `make dev` running; ~1 min (expiry tests wait for the sweep)
+bun run test:e2e    # needs `make dev` running
 ```
 
 ## Deploy to maincloud
 
 ```sh
 make deploy                       # = spacetime publish -s maincloud aaronp-relay --module-path module -y
+                                  #   + spacetime call … set_login '"maincloud.spacetimedb.com"' '"aaronp-relay"'
 spacetime call -s maincloud aaronp-relay set_topic_keys <group.topic> read '["*"]'   # and/or set_config
 ```
 
 **Breaking change:** the key-auth schema replaces the old one and there is no migration. Republish an existing
 deployment with `--delete-data`:
-`spacetime publish -s maincloud aaronp-relay --module-path module -y --delete-data`.
+`spacetime publish -s maincloud aaronp-relay --module-path module -y --delete-data`, then run `set_login` as
+`make deploy` does (or just run `make deploy` afterwards).
 
 Maincloud database names are shared by everyone, so the default is `aaronp-relay` (`relay` belongs to someone
 else). Later deploys keep the data and permissions; a schema change that would delete data is refused instead
-of applied. To deploy somewhere else, use `make deploy DEPLOY_SERVER=… DEPLOY_DB=…`.
+of applied. To deploy somewhere else, use `make deploy DEPLOY_SERVER=… DEPLOY_DB=… DEPLOY_HOST=…`, where
+`DEPLOY_HOST` is the host[:port] clients dial (it goes into the login text, see [Keys](#keys)).
 
 To undeploy, run `make undeploy`. It runs `spacetime delete -s maincloud aaronp-relay`, which deletes the database
 and all of its data, and asks you to confirm first. If CI deploys still run on `master`, the next one creates
@@ -185,8 +204,9 @@ relay pull --topic demo.news --watch    # keep streaming new messages (Ctrl-C to
 relay pull --topic demo.news --after 42 # only messages after id 42 (--json shows ids); also works with --watch
 ```
 
-Options: `--key <file>` / `RELAY_KEY_FILE` (default `~/.config/relay/key`), `--server`, `--db`. Without a key file
-the CLI connects unproven, which works only where a permission list contains `"*"`.
+Options: `--key <file>` / `RELAY_KEY_FILE` (default `~/.config/relay/key`), `--server`, `--db`. Without the
+default key file the CLI says so on stderr and connects unproven, which works only where a permission list
+contains `"*"`. A missing `--key` / `RELAY_KEY_FILE` file is an error.
 
 ## Library
 
@@ -271,9 +291,12 @@ stream.close();
 ```
 
 - Existing messages arrive in id order, then new ones as they're sent. Ids are shared across topics and always
-  increase. Reconnect resumes with no gaps or repeats.
+  increase.
 - Removing a topic and adding it again starts from whatever `from` you pass, so the default replays its history.
-- `onError` fires for a topic you can't read, or a failed subscription.
+- `onError` fires for an unknown topic or a failed subscription; the topic leaves the set. A topic you can't
+  read is not an error: it just delivers nothing.
+- The client doesn't reconnect. If the connection is lost, `client.closed` resolves and the stream stops;
+  connect again and re-add topics with `from` set to the last id you saw to resume without gaps or repeats.
 - `client.watch(addr, onMessage, onError, { from })` is the single-topic version, with the same behaviour.
 
 In a TypeScript project, use `"moduleResolution": "bundler"` and leave `noUncheckedIndexedAccess` off, because the
@@ -283,7 +306,7 @@ app call `connect()` inside a function or set `build.target` to `esnext`.
 ## Known issues
 
 1. **Permission changes lag.** URL answers are cached for `cacheSecs`, so a revoked address keeps access until the
-   cache expires. Fixed keys apply immediately.
+   cache expires (for reads, at least the 15 s refresh tick). Fixed keys apply immediately.
 2. Reads go through one `my_messages` view that recomputes on change (SpacetimeDB 2.12 TypeScript views
    take no parameters), and `pull` paging happens on the client. Fine for chat-sized topics.
 3. `from: 'now'` downloads the topic's history to find its end, then discards it. A numeric `from` filters on

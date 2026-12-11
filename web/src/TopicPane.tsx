@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { Client, Envelope, TopicInfo } from '@pritzlaff/relay-client';
+import type { Client, Envelope } from '@pritzlaff/relay-client';
 import { displayPayload } from './format';
 import { Status, useAction } from './ui';
 
-type Props = { client: Client | null; topic?: TopicInfo };
+type Props = { client: Client | null; topic?: { address: string } };
 
 export function TopicPane({ client, topic }: Props) {
   const [messages, setMessages] = useState<Envelope[]>([]);
