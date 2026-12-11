@@ -32,8 +32,8 @@ bytes in an envelope: `{ id, group, topic, sentAt, sender, digest, payload }`. T
 ```sh
 bun install
 spacetime server add --url http://127.0.0.1:3025 relay-local --no-fingerprint   # once
-spacetime start --listen-addr 127.0.0.1:3025
-spacetime publish -s relay-local aaronp-relay --module-path module -y
+make dev        # starts SpacetimeDB on 127.0.0.1:3025 in the background (data + logs in .spacetime-data/), publishes
+make status     # what is running; make stop stops it all
 
 bun dev-issuer/src/main.ts                          # prints http://127.0.0.1:7864 and a /mint URL
 spacetime call -s relay-local aaronp-relay set_config http://127.0.0.1:7864 ONBOARDED kerits.policySAIDs '["relay-dev"]'
@@ -65,8 +65,7 @@ and the selected topic's messages, send box and live stream on the right. Every 
 server errors are shown word for word.
 
 ```sh
-make dev                                              # SpacetimeDB on 127.0.0.1:3025
-spacetime publish -s relay-local aaronp-relay --module-path module -y
+make dev                                              # SpacetimeDB on 127.0.0.1:3025 + publish
 spacetime call -s relay-local aaronp-relay set_config https://oauth.kerits.id <onboarded SAID> kerits.policySAIDs \
   '["http://127.0.0.1:5173"]'
 make ui                                               # then open http://127.0.0.1:5173 (not localhost)
@@ -116,14 +115,14 @@ While it's off:
 - Policies are still stored and listed, so you can set them (empty or not) and see them.
 
 Auth is on unless you switch it off. The web UI's **Connect without auth** button connects with no token.
-When auth is off, the web UI shows a red **AUTH DISABLED** banner and `make dev-status` says so too.
+When auth is off, the web UI shows a red **AUTH DISABLED** banner and `make status` says so too.
 Don't leave it off on maincloud.
 
 ## Tests
 
 ```sh
 bun run test        # unit tests (+ client build and a browser-safety check)
-bun run test:e2e    # needs `spacetime start --listen-addr 127.0.0.1:3025`; ~1 min (expiry tests wait for the sweep)
+bun run test:e2e    # needs `make dev` running; ~1 min (expiry tests wait for the sweep)
 ```
 
 ## Deploy to maincloud
@@ -221,8 +220,7 @@ bun add @pritzlaff/relay-client        # or: npm install @pritzlaff/relay-client
 To try the script below, run a local server with auth disabled, from a checkout of this repo:
 
 ```sh
-make dev                                                          # in one terminal
-spacetime publish -s relay-local aaronp-relay --module-path module -y   # in another
+make dev        # starts SpacetimeDB in the background and publishes
 make auth-off
 ```
 
