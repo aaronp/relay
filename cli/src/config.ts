@@ -1,56 +1,25 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
-export type Config = {
-  server: string;
-  db: string;
-  issuer: string;
-  port: number;
-  token?: string;
-  refreshToken?: string;
-  /** true when the token came from RELAY_TOKEN (don't refresh or persist it) */
-  tokenFromEnv?: boolean;
-  /** --no-auth / RELAY_NO_AUTH=1: connect without a token (server must have auth disabled). Never persisted. */
-  noAuth?: boolean;
-};
+export type Config = { server: string; db: string; keyFile: string };
 
-type Stored = Partial<Omit<Config, 'tokenFromEnv' | 'noAuth'>>;
+const DEFAULTS = { server: 'wss://maincloud.spacetimedb.com', db: 'aaronp-relay' };
 
-const DEFAULTS = {
-  server: 'wss://maincloud.spacetimedb.com',
-  db: 'aaronp-relay',
-  issuer: 'https://oauth.kerits.id',
-  port: 7863,
-};
+const dir = () => join(homedir(), '.config', 'relay');
 
-const file = () => join(homedir(), '.config', 'relay', 'config.json');
-
-function readStored(): Stored {
-  try { return existsSync(file()) ? JSON.parse(readFileSync(file(), 'utf8')) : {}; } catch { return {}; }
+function readStored(): Partial<Config> {
+  const f = join(dir(), 'config.json');
+  try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; } catch { return {}; }
 }
 
-/** Precedence: flag > env > config file > defaults. */
-export function loadConfig(flags: { server?: string; db?: string; issuer?: string; port?: string; 'no-auth'?: boolean }): Config {
+/** Precedence: flag > env > config file > defaults (keyFile: flag > RELAY_KEY_FILE > ~/.config/relay/key). */
+export function loadConfig(flags: { server?: string; db?: string; key?: string }): Config {
   const s = readStored();
   const env = process.env;
-  const envToken = env.RELAY_TOKEN;
   return {
     server: flags.server ?? env.RELAY_SERVER ?? s.server ?? DEFAULTS.server,
     db: flags.db ?? env.RELAY_DB ?? s.db ?? DEFAULTS.db,
-    issuer: flags.issuer ?? env.RELAY_ISSUER ?? s.issuer ?? DEFAULTS.issuer,
-    port: Number(flags.port ?? env.RELAY_AUTH_PORT ?? s.port ?? DEFAULTS.port),
-    token: envToken ?? s.token,
-    refreshToken: envToken ? undefined : s.refreshToken,
-    tokenFromEnv: !!envToken,
-    noAuth: flags['no-auth'] ?? env.RELAY_NO_AUTH === '1',
+    keyFile: flags.key ?? env.RELAY_KEY_FILE ?? join(dir(), 'key'),
   };
-}
-
-/** Persists server/db/issuer/port and tokens, mode 0600 (it holds bearer tokens). */
-export function saveConfig(cfg: Config) {
-  const { tokenFromEnv: _, noAuth: __, ...stored } = cfg;
-  mkdirSync(dirname(file()), { recursive: true, mode: 0o700 });
-  writeFileSync(file(), JSON.stringify(stored, null, 2), { mode: 0o600 });
-  chmodSync(file(), 0o600);
 }

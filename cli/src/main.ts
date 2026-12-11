@@ -1,37 +1,30 @@
 #!/usr/bin/env bun
 import { parseArgs } from 'node:util';
-import { connect, decodeExp, setLogLevel, type Client, type Envelope } from '@pritzlaff/relay-client';
-import { displayText, parseAfter, parseLifetime, parsePermissions, parseTopicAddr } from './args';
-import { login, refresh } from './auth';
-import { loadConfig, saveConfig, type Config } from './config';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { connect, generatePrivateKey, privateKeySigner, setLogLevel, type Client, type Envelope } from '@pritzlaff/relay-client';
+import { displayText, parseAfter, parseTopicAddr } from './args';
+import { loadConfig, type Config } from './config';
 import { VERSION, checkForUpdate } from './version';
 
 const USAGE = `usage:
-  relay auth
-  relay group create --name <g> --permissions '{"create-topic-policy":"SAID"}'
-  relay topic create --name <t> --group <g> --permissions '{"read-policy":"SAID","write-policy":["SAID",...],"delete-policy":"SAID"}' [--lifetime 7d]
-  relay topic list --group <g>
-  relay topic delete --name <t> --group <g>
+  relay key new [--force]
+  relay key show
+  relay topic list --group <g> [--json]
   relay send --topic <g.t> (-m <text> | --file <path>)
   relay pull --topic <g.t> [--after <id>] [--watch] [--json]
-options: --server <ws(s)://...> --db <name> --issuer <url> --port <loopback port>
-         --no-auth (or RELAY_NO_AUTH=1): no token; only works while the server has auth disabled
+options: --server <ws(s)://...> --db <name> --key <file> (or RELAY_KEY_FILE; default ~/.config/relay/key)
          -v, --version: print the version (RELAY_NO_UPDATE_CHECK=1 turns off the daily new-version check)`;
 
 setLogLevel('warn'); // keep stdout clean for piping
 
-const EXPIRED = 'token expired — run "relay auth"';
-const MIN_VALIDITY_MS = 30_000; // don't start a command on a token that's about to lapse
-
 const { values: o, positionals: [cmd, sub] } = parseArgs({
   allowPositionals: true,
   options: {
-    name: { type: 'string' }, group: { type: 'string' }, topic: { type: 'string' },
-    permissions: { type: 'string' }, lifetime: { type: 'string' },
+    group: { type: 'string' }, topic: { type: 'string' }, force: { type: 'boolean' },
     message: { type: 'string', short: 'm' }, file: { type: 'string' },
     watch: { type: 'boolean' }, json: { type: 'boolean' }, after: { type: 'string' },
-    server: { type: 'string' }, db: { type: 'string' }, issuer: { type: 'string' }, port: { type: 'string' },
-    'no-auth': { type: 'boolean' },
+    server: { type: 'string' }, db: { type: 'string' }, key: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
   },
@@ -42,31 +35,12 @@ const need = (v: string | undefined, flag: string) => {
   return v;
 };
 
-/** A live token: stored/env token, refreshed if expired; otherwise tell the user to re-auth. */
-async function freshToken(cfg: Config): Promise<string> {
-  const valid = (t?: string) => { try { return !!t && decodeExp(t) * 1000 - Date.now() > MIN_VALIDITY_MS; } catch { return false; } };
-  if (valid(cfg.token)) return cfg.token!;
-  if (!cfg.token && !cfg.refreshToken) throw new Error('not signed in — run "relay auth"');
-  const r = cfg.tokenFromEnv ? undefined : await refresh(cfg);
-  if (!r) throw new Error(EXPIRED);
-  Object.assign(cfg, r);
-  saveConfig(cfg);
-  return r.token;
-}
+const readKey = (cfg: Config) => existsSync(cfg.keyFile) ? readFileSync(cfg.keyFile, 'utf8').trim() : undefined;
 
-async function client(cfg: Config): Promise<Client> {
-  if (cfg.noAuth) return connect({ uri: cfg.server, db: cfg.db });
-  return connect({
-    uri: cfg.server,
-    db: cfg.db,
-    token: await freshToken(cfg),
-    onExpired: async () => {
-      if (cfg.tokenFromEnv) return undefined;
-      const r = await refresh(cfg);
-      if (r) { Object.assign(cfg, r); saveConfig(cfg); }
-      return r?.token;
-    },
-  });
+/** Proven with the key file's signer when it exists, else unproven. */
+function client(cfg: Config): Promise<Client> {
+  const k = readKey(cfg);
+  return connect({ uri: cfg.server, db: cfg.db, signer: k ? privateKeySigner(k) : undefined });
 }
 
 function printMessage(e: Envelope, json?: boolean) {
@@ -85,43 +59,30 @@ async function run(): Promise<number> {
   const cfg = loadConfig(o);
   if (o.help || !cmd) { console.log(USAGE); return o.help ? 0 : 1; }
 
-  if (cmd === 'auth') {
-    const r = await login(cfg);
-    Object.assign(cfg, r);
-    saveConfig(cfg);
-    console.error(`signed in; token valid until ${new Date(decodeExp(r.token) * 1000).toISOString()}`);
-    return 0;
+  if (cmd === 'key') {
+    if (sub === 'new') {
+      if (existsSync(cfg.keyFile) && !o.force) throw new Error(`key file ${cfg.keyFile} exists (use --force)`);
+      mkdirSync(dirname(cfg.keyFile), { recursive: true, mode: 0o700 });
+      writeFileSync(cfg.keyFile, generatePrivateKey() + '\n', { mode: 0o600 });
+      chmodSync(cfg.keyFile, 0o600); // mode above is ignored when overwriting
+      return 0;
+    }
+    if (sub === 'show') {
+      const k = readKey(cfg);
+      if (!k) throw new Error(`no key file at ${cfg.keyFile} (run "relay key new")`);
+      console.log(privateKeySigner(k).address.toLowerCase());
+      return 0;
+    }
+    throw new Error(`unknown command "key ${sub ?? ''}"\n${USAGE}`);
   }
 
   const key = sub ? `${cmd} ${sub}` : cmd;
   const c = await client(cfg);
   try {
     switch (key) {
-      case 'group create': {
-        const p = parsePermissions(o.permissions ?? '{}', ['create-topic-policy']);
-        await c.createGroup(need(o.name, 'name'), { createTopicPolicies: p['create-topic-policy'] ?? [] });
-        return 0;
-      }
-      case 'topic create': {
-        const p = parsePermissions(o.permissions ?? '{}', ['read-policy', 'write-policy', 'delete-policy']);
-        await c.createTopic(parseTopicAddr(`${need(o.group, 'group')}.${need(o.name, 'name')}`), {
-          readPolicies: p['read-policy'] ?? [],
-          writePolicies: p['write-policy'] ?? [],
-          deletePolicies: p['delete-policy'] ?? [],
-          lifetimeSecs: o.lifetime ? parseLifetime(o.lifetime) : undefined,
-        });
-        return 0;
-      }
-      case 'topic delete': {
-        await c.deleteTopic(parseTopicAddr(`${need(o.group, 'group')}.${need(o.name, 'name')}`));
-        return 0;
-      }
       case 'topic list': {
         for (const t of await c.listTopics(need(o.group, 'group')))
-          console.log(o.json
-            ? JSON.stringify(t)
-            : `${t.address}\tread=${t.readPolicies.join(',')}\twrite=${t.writePolicies.join(',')}` +
-              `\tdelete=${t.deletePolicies.join(',')}${t.expiresAt ? `\texpires=${t.expiresAt.toISOString()}` : ''}`);
+          console.log(o.json ? JSON.stringify(t) : `${t.address}\tlast=${t.lastMessageAt.toISOString()}`);
         return 0;
       }
       case 'send': {
@@ -140,8 +101,7 @@ async function run(): Promise<number> {
         }
         const failed = new Promise<never>((_, reject) =>
           c.watch(addr, e => printMessage(e, o.json), reject, { from: after }));
-        const why = await Promise.race([c.closed, failed]);
-        if (why === 'expired') throw new Error(EXPIRED);
+        await Promise.race([c.closed, failed]);
         throw new Error('connection closed');
       }
       default:
