@@ -51,7 +51,7 @@ spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["*"
   `{topic}` is the full `group.topic` (URL-encoded), `{action}` is `read` or `write`. The URL must answer
   200 with a JSON array of address strings, e.g. `["0xabc…","*"]`.
 - Fixed keys for a `(topic, action)` override the URL.
-- The last argument is `cacheSecs` (default 60), how long a URL answer is cached. It is the delay before a
+- The last argument, `cacheSecs`, is required (start with 60). It is how long a URL answer is cached. It is the delay before a
   revocation takes effect. Changing the URL clears the cache.
 - Fetches time out after 5 s. A timeout, non-200 status, or anything but a JSON array of strings counts as an
   empty list, so access is denied (and that answer is cached too).
@@ -141,7 +141,8 @@ starts a local SpacetimeDB and runs the e2e tests. If everything passes on a pus
 `make deploy` against maincloud. CI doesn't publish to npm; see [Release to npm](#release-to-npm).
 
 Before the first CI deploy, set up the GitHub repo:
-- **Secret `SPACETIME_TOKEN`:** the SpacetimeDB login token (the token line of `spacetime login show --token`).
+- **Secret `SPACETIME_TOKEN`:** just the SpacetimeDB login token. Set it with
+  `make -s show-token | gh secret set SPACETIME_TOKEN`.
   Use the identity that first published the database, because only it can change permissions.
 - **Variable `SPACETIME_DB`** (optional): the database name. The default is `aaronp-relay`.
 

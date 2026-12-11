@@ -9,7 +9,7 @@ DATA_DIR ?= $(CURDIR)/.spacetime-data
 DEPLOY_SERVER ?= maincloud
 DEPLOY_DB     ?= aaronp-relay
 
-.PHONY: dev stop status dev-status build ui deploy undeploy publish bump-major bump-minor bump-patch
+.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch
 
 PORT       = $(lastword $(subst :, ,$(LISTEN)))
 listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
@@ -67,6 +67,11 @@ deploy:
 ## Delete $(DEPLOY_DB) on $(DEPLOY_SERVER) and ALL its data (spacetime asks you to confirm).
 undeploy:
 	spacetime delete -s $(DEPLOY_SERVER) $(DEPLOY_DB)
+
+## Print just the SpacetimeDB CLI login token (no prose) — the value for the SPACETIME_TOKEN CI secret.
+## e.g. make -s show-token | gh secret set SPACETIME_TOKEN
+show-token:
+	@spacetime login show --token | awk '/auth token/ {printf "%s", $$NF}'
 
 ## Bump the client and CLI to the next version together. Commit it, then run `make publish` to release it.
 bump-major bump-minor bump-patch:
