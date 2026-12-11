@@ -52,7 +52,7 @@ type Watch = {
   addr: string; onMessage: (e: Envelope) => void; onError?: (err: Error) => void;
   /** Highest message id handled; anything at or below it is skipped. */
   cursor: bigint;
-  /** from: 'now' until the first subscription applies; a later resubscribe must not skip what it missed. */
+  /** from: 'now': start after what the topic already holds when the subscription applies. */
   skipHistory: boolean;
   stop?: () => void;
 };
@@ -81,12 +81,11 @@ function open(opts: ConnectOptions, onLost: () => void): Promise<DbConnection> {
 
 export class Client {
   #watches = new Set<Watch>();
-  #intentional = false;
-  /** Why calls can't run right now, else undefined. */
+  /** Why calls can't run any more, else undefined. */
   #dead?: string;
   #kill!: (e: Error) => void;
   /** Rejects when the connection goes away; raced against every call so none hang. */
-  #gone!: Promise<never>;
+  #gone = new Promise<never>((_, reject) => (this.#kill = reject));
   #settle!: (r: 'closed') => void;
   /** Resolves when the client stops for good: close() or connection lost. */
   readonly closed = new Promise<'closed'>(r => (this.#settle = r));
@@ -94,14 +93,14 @@ export class Client {
   address?: string;
 
   private constructor(public conn: DbConnection) {
-    this.#resetGone();
+    this.#gone.catch(() => {});
   }
 
   static async connect(opts: ConnectOptions): Promise<Client> {
     let lost = () => {};
     const conn = await open(opts, () => lost());
     const client = new Client(conn);
-    lost = () => client.#lost();
+    lost = () => client.#stop();
     if (opts.signer) {
       try {
         await conn.reducers.prove({
@@ -140,7 +139,7 @@ export class Client {
     }));
   }
 
-  /** Messages you're allowed to read, oldest first. Rejects if the topic doesn't exist; empty if you lack the read policy. */
+  /** Messages you're allowed to read, oldest first. Rejects if the topic doesn't exist; empty if you can't read it. */
   // ponytail: paging is client-side over the subscribed set; add server-side paging if topics get large.
   async pull(addr: string, opts: { afterId?: bigint; limit?: number } = {}): Promise<Envelope[]> {
     const id = await this.#topicId(addr);
@@ -155,7 +154,7 @@ export class Client {
 
   /**
    * Existing messages in id order (see opts.from), then each new one.  Returns an unsubscribe function.
-   * onError: unknown topic, topic deleted, or failed subscription (the watch stops).
+   * onError: unknown topic or failed subscription (the watch stops). A topic you can't read just delivers nothing.
    */
   watch(
     addr: string,
@@ -189,21 +188,16 @@ export class Client {
   }
 
   close() {
-    this.#intentional = true;
-    this.#fail('connection closed');
+    this.#stop();
     this.conn.disconnect();
+  }
+
+  /** Rejects pending and future calls and settles `closed`. Idempotent. */
+  #stop() {
+    if (this.#dead) return;
+    this.#dead = 'connection closed';
+    this.#kill(new Error(this.#dead));
     this.#settle('closed');
-  }
-
-  #resetGone() {
-    this.#dead = undefined;
-    this.#gone = new Promise<never>((_, reject) => (this.#kill = reject));
-    this.#gone.catch(() => {});
-  }
-
-  #fail(reason: string) {
-    this.#dead = reason;
-    this.#kill(new Error(reason));
   }
 
   /** Runs fn on the live connection; rejects (never hangs) if that connection goes away first. */
@@ -224,36 +218,29 @@ export class Client {
     const conn = this.conn;
     let live = false;
     let stopped = false;
-    const removed = () => fail(new Error(`topic ${w.addr} was removed`));
     const deliver = (m: MessageRow) => {
       if (stopped || m.id <= w.cursor) return;
       w.cursor = m.id;
       w.onMessage(toEnvelope(m));
     };
     const onInsert = (_ctx: unknown, m: MessageRow) => { if (live && m.topicId === id) deliver(m); };
-    // Before `live`, a delete can just be the access check's own subscription letting go of this row.
-    const onTopicDelete = (_ctx: unknown, t: { id: bigint }) => { if (live && t.id === id) removed(); };
     conn.db.myMessages.onInsert(onInsert);
-    conn.db.topic.onDelete(onTopicDelete);
     const after = w.cursor > 0n ? ` AND id > ${w.cursor}` : '';
     const handle = conn.subscriptionBuilder()
       .onApplied(() => {
         if (stopped) return handle.unsubscribe();
-        if (!conn.db.topic.id.find(id)) return removed(); // deleted after the access check
         // ponytail: from 'now' downloads the topic's history to find its end; add a server-side tail if topics get large.
         // Read the cache, not inserts: rows another subscription already holds fire no insert.
         const rows = [...conn.db.myMessages.iter()].filter(m => m.topicId === id).sort((a, b) => (a.id < b.id ? -1 : 1));
         if (w.skipHistory) w.cursor = rows.at(-1)?.id ?? w.cursor;
         else rows.forEach(deliver);
-        w.skipHistory = false;
         live = true;
       })
       .onError(ctx => fail(ctx.event ?? new Error('subscription failed')))
-      .subscribe([`SELECT * FROM my_messages WHERE topic_id = ${id}${after}`, `SELECT * FROM topic WHERE id = ${id}`]);
+      .subscribe(`SELECT * FROM my_messages WHERE topic_id = ${id}${after}`);
     w.stop = () => {
       stopped = true;
       conn.db.myMessages.removeOnInsert(onInsert);
-      conn.db.topic.removeOnDelete(onTopicDelete);
       if (handle.isActive()) handle.unsubscribe();
     };
   }
@@ -267,19 +254,13 @@ export class Client {
   }
 
   /** Subscribe, read the applied rows, unsubscribe. */
-  #snapshot<T>(sql: string | string[], read: () => T): Promise<T> {
+  #snapshot<T>(sql: string, read: () => T): Promise<T> {
     return this.#call(() => new Promise((resolve, reject) => {
       const handle = this.conn.subscriptionBuilder()
         .onApplied(() => { const rows = read(); handle.unsubscribe(); resolve(rows); })
         .onError(ctx => reject(ctx.event ?? new Error('subscription failed')))
-        .subscribe([sql].flat());
+        .subscribe(sql);
     }));
-  }
-
-  #lost() {
-    if (this.#intentional) return;
-    this.#fail('connection closed');
-    this.#settle('closed');
   }
 }
 

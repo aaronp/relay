@@ -67,8 +67,6 @@ jobs:
       - run: bun run --cwd web build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
-      # Pages has no SPA fallback; serving the app as 404.html makes /<repo>/callback (the OAuth redirect) load it.
-      - run: cp web/dist/index.html web/dist/404.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
