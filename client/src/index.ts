@@ -35,6 +35,9 @@ type MessageRow = {
   sentAt: { microsSinceUnixEpoch: bigint }; sender: string; digest: string; payload: Uint8Array;
 };
 
+/** A topic as the admin console sees it. read/write: the fixed key list, or undefined when that action uses the URL. */
+export type AdminTopic = TopicInfo & { messages: number; bytes: number; read?: string[]; write?: string[] };
+
 /** Where to start: the beginning (default), new messages only ('now'), or after a message id you saved. */
 export type WatchOptions = { from?: 'now' | bigint };
 
@@ -92,8 +95,12 @@ export class Client {
   /** The proven address, once connect's prove succeeded. */
   address?: string;
 
+  /** Relay management; every call except isAdmin() and topics() rejects 'admin only' for non-admins. */
+  readonly admin: Admin;
+
   private constructor(public conn: DbConnection) {
     this.#gone.catch(() => {});
+    this.admin = new Admin(conn, (sql, read) => this.#snapshot(sql, read), fn => this.#call(fn));
   }
 
   static async connect(opts: ConnectOptions): Promise<Client> {
@@ -254,14 +261,70 @@ export class Client {
   }
 
   /** Subscribe, read the applied rows, unsubscribe. */
-  #snapshot<T>(sql: string, read: () => T): Promise<T> {
+  #snapshot<T>(sql: string | string[], read: () => T): Promise<T> {
     return this.#call(() => new Promise((resolve, reject) => {
       const handle = this.conn.subscriptionBuilder()
         .onApplied(() => { const rows = read(); handle.unsubscribe(); resolve(rows); })
         .onError(ctx => reject(ctx.event ?? new Error('subscription failed')))
-        .subscribe(sql);
+        .subscribe([sql].flat());
     }));
   }
 }
+
+class Admin {
+  constructor(
+    private conn: DbConnection,
+    private snapshot: <T>(sql: string | string[], read: () => T) => Promise<T>,
+    private call: <T>(fn: () => Promise<T>) => Promise<T>,
+  ) {}
+
+  async isAdmin(): Promise<boolean> {
+    return (await this.snapshot('SELECT * FROM am_admin', () => [...this.conn.db.amAdmin.iter()])).length > 0;
+  }
+
+  /** Rejects 'admin only' for non-admins. */
+  async config(): Promise<{ permissionUrl: string; cacheSecs: number }> {
+    const [c] = await this.snapshot('SELECT * FROM admin_config', () => [...this.conn.db.adminConfig.iter()]);
+    if (!c) throw new Error('admin only');
+    return { permissionUrl: c.permissionUrl, cacheSecs: c.cacheSecs };
+  }
+
+  setConfig(permissionUrl: string, cacheSecs: number): Promise<void> {
+    return this.call(() => this.conn.reducers.setConfig({ permissionUrl, cacheSecs }));
+  }
+
+  /** Every topic (all groups) sorted by address; [] for non-admins. */
+  async topics(): Promise<AdminTopic[]> {
+    const { db } = this.conn;
+    const { me, topics, stats, keys } = await this.snapshot(
+      ['SELECT * FROM topic', 'SELECT * FROM am_admin', 'SELECT * FROM admin_topic_stats', 'SELECT * FROM admin_topic_keys'],
+      () => ({
+        me: [...db.amAdmin.iter()],
+        topics: [...db.topic.iter()],
+        stats: new Map([...db.adminTopicStats.iter()].map(r => [r.topicId, r])),
+        keys: new Map([...db.adminTopicKeys.iter()].map(r => [r.key, r.keys])),
+      }));
+    if (!me.length) return [];
+    return topics
+      .map(t => ({
+        address: t.address, name: t.name, group: t.groupName,
+        createdAt: toDate(t.createdAt), lastMessageAt: toDate(t.lastMessageAt),
+        messages: Number(stats.get(t.id)?.messages ?? 0n), bytes: Number(stats.get(t.id)?.bytes ?? 0n),
+        read: keys.get(`read ${t.address}`), write: keys.get(`write ${t.address}`),
+      }))
+      .sort((a, b) => (a.address < b.address ? -1 : 1));
+  }
+
+  /** keys [] = fall back to the permission URL. */
+  setTopicKeys(topic: string, action: 'read' | 'write', keys: string[]): Promise<void> {
+    return this.call(() => this.conn.reducers.setTopicKeys({ topic, action, keys }));
+  }
+
+  createTopic(address: string): Promise<void> {
+    return this.call(() => this.conn.reducers.createTopic({ address }));
+  }
+}
+
+export type { Admin };
 
 export const connect = (opts: ConnectOptions) => Client.connect(opts);

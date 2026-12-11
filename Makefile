@@ -11,7 +11,7 @@ DEPLOY_DB     ?= aaronp-relay
 # The host clients dial for DEPLOY_SERVER; set_login binds logins to it (see README).
 DEPLOY_HOST   ?= maincloud.spacetimedb.com
 
-.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch
+.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch admin-add admin-remove admin-list
 
 PORT       = $(lastword $(subst :, ,$(LISTEN)))
 listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
@@ -76,6 +76,19 @@ undeploy:
 ## e.g. make -s show-token | gh secret set SPACETIME_TOKEN
 show-token:
 	@spacetime login show --token | awk '/auth token/ {printf "%s", $$NF}'
+
+# Admin targets act on the deployed database; LOCAL=1 targets the local one.
+ADMIN_SERVER = $(if $(LOCAL),$(SERVER),$(DEPLOY_SERVER))
+ADMIN_DB     = $(if $(LOCAL),$(DB),$(DEPLOY_DB))
+
+## Make ADDR an admin (publisher only): make admin-add ADDR=0x… [LOCAL=1]
+admin-add admin-remove:
+	@test -n "$(ADDR)" || { echo "usage: make $@ ADDR=0x… [LOCAL=1]"; exit 1; }
+	spacetime call -s $(ADMIN_SERVER) $(ADMIN_DB) $(subst -,_,$(@:admin-%=%))_admin '"$(ADDR)"'
+
+## List admin addresses (the publisher is implicit): make admin-list [LOCAL=1]
+admin-list:
+	spacetime sql -s $(ADMIN_SERVER) $(ADMIN_DB) "SELECT * FROM admin"
 
 ## Bump the client and CLI to the next version together. Commit it, then run `make publish` to release it.
 bump-major bump-minor bump-patch:

@@ -33,6 +33,12 @@ export const fillUrl = (pattern: string, topic: string, action: 'read' | 'write'
 export const normalizeKeys = (keys: string[]): string[] =>
   [...new Set(keys.map((k) => k.trim().toLowerCase()).filter((k) => k))];
 
+/** Trimmed, lowercased 0x address, or null when it isn't one. */
+export const normalizeAddress = (s: string): string | null => {
+  const a = s.trim().toLowerCase();
+  return /^0x[0-9a-f]{40}$/.test(a) ? a : null;
+};
+
 /** Only 200 + JSON array of strings counts; anything else is an empty (deny) list. */
 export function parseKeyList(status: number, body: string): string[] {
   if (status !== 200) return [];

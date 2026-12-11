@@ -17,6 +17,23 @@ export const Acl = __t.object("Acl", {
 });
 export type Acl = __Infer<typeof Acl>;
 
+export const Admin = __t.object("Admin", {
+  address: __t.string(),
+});
+export type Admin = __Infer<typeof Admin>;
+
+export const AdminConfig = __t.object("AdminConfig", {});
+export type AdminConfig = __Infer<typeof AdminConfig>;
+
+export const AdminTopicKeys = __t.object("AdminTopicKeys", {});
+export type AdminTopicKeys = __Infer<typeof AdminTopicKeys>;
+
+export const AdminTopicStats = __t.object("AdminTopicStats", {});
+export type AdminTopicStats = __Infer<typeof AdminTopicStats>;
+
+export const AmAdmin = __t.object("AmAdmin", {});
+export type AmAdmin = __Infer<typeof AmAdmin>;
+
 export const Config = __t.object("Config", {
   id: __t.u32(),
   publisher: __t.identity(),
@@ -72,4 +89,11 @@ export const TopicKeys = __t.object("TopicKeys", {
   keys: __t.array(__t.string()),
 });
 export type TopicKeys = __Infer<typeof TopicKeys>;
+
+export const TopicStats = __t.object("TopicStats", {
+  topicId: __t.u64(),
+  messages: __t.u64(),
+  bytes: __t.u64(),
+});
+export type TopicStats = __Infer<typeof TopicStats>;
 

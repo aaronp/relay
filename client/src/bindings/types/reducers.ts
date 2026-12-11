@@ -6,12 +6,18 @@
 import { type Infer as __Infer } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AddAdminReducer from "../add_admin_reducer";
+import CreateTopicReducer from "../create_topic_reducer";
 import ProveReducer from "../prove_reducer";
+import RemoveAdminReducer from "../remove_admin_reducer";
 import SetConfigReducer from "../set_config_reducer";
 import SetLoginReducer from "../set_login_reducer";
 import SetTopicKeysReducer from "../set_topic_keys_reducer";
 
+export type AddAdminParams = __Infer<typeof AddAdminReducer>;
+export type CreateTopicParams = __Infer<typeof CreateTopicReducer>;
 export type ProveParams = __Infer<typeof ProveReducer>;
+export type RemoveAdminParams = __Infer<typeof RemoveAdminReducer>;
 export type SetConfigParams = __Infer<typeof SetConfigReducer>;
 export type SetLoginParams = __Infer<typeof SetLoginReducer>;
 export type SetTopicKeysParams = __Infer<typeof SetTopicKeysReducer>;

@@ -49,7 +49,7 @@ in `localStorage` on first load, shows the address, and has **Replace key**.
 
 Actions are `read` and `write`. Each `(topic, action)` has a list of addresses. Topics are addressed
 `group.topic` (names `^[a-z0-9][a-z0-9_-]{0,63}$`, max payload 64 KiB). Only the identity that published the
-module can change permissions.
+module, or an admin (see "Admins"), can change permissions.
 
 ```sh
 # fixed keys for one topic and action; "*" means anyone, including unproven connections
@@ -70,8 +70,23 @@ spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["*"
   empty list, so access is denied (and that answer is cached too).
 
 Module API: reducers `prove({ address, signature })` (the client calls it for you), publisher-only
-`set_login(host, db)`, `set_config(permissionUrl, cacheSecs)` and `set_topic_keys(topic, action, keys)`, and the
-`send` procedure.
+`set_login(host, db)`, `add_admin(address)` and `remove_admin(address)`, admin-only `set_config(permissionUrl, cacheSecs)`,
+`set_topic_keys(topic, action, keys)` and `create_topic(address)`, and the `send` procedure. Admins also get the
+views `am_admin`, `admin_config`, `admin_topic_keys` and `admin_topic_stats`; `client.admin` wraps them all.
+
+## Admins
+
+The publisher is always an admin. It can name more admins by address; an admin proves its key as usual and can then
+change the config and topic keys, create topics and see per-topic message counts, which the web Admin pane does
+for you. Only the publisher adds or removes admins:
+
+```sh
+make admin-add ADDR=0x…      # on DEPLOY_SERVER/DEPLOY_DB; add LOCAL=1 for SERVER/DB
+make admin-remove ADDR=0x…
+make admin-list
+```
+
+Removal applies to open connections immediately.
 
 ## Run locally
 
