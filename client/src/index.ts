@@ -1,31 +1,23 @@
 import { DbConnection } from './bindings';
-import { decodeExp } from './jwt';
-import { directTokenSocket } from './ws';
-import { topicAccess } from './access';
+import { loginText, type Signer } from './signer';
 
-export { decodeClaims, decodeExp } from './jwt';
-export * from './oauth';
-export { displayText, parseLifetime, topicAccess } from './access';
+export { displayText } from './text';
+export { generatePrivateKey, loginText, privateKeySigner, type Signer } from './signer';
 export { setGlobalLogLevel as setLogLevel } from 'spacetimedb';
 
 export type ConnectOptions = {
   uri: string;
   db: string;
-  /** Omit to connect anonymously; only accepted while the server has auth disabled (dev). */
-  token?: string;
-  /** Called when the token expires. Return a fresh token to reconnect (watches resume), or undefined to stop. */
-  onExpired?: () => Promise<string | undefined>;
+  /** Proves ownership of an address on connect; omit to stay unproven (only "*" permissions apply). */
+  signer?: Signer;
 };
 
 export type TopicInfo = {
   address: string;
   name: string;
   group: string;
-  owner: string;
-  readPolicies: string[];
-  writePolicies: string[];
-  deletePolicies: string[];
-  expiresAt?: Date;
+  createdAt: Date;
+  lastMessageAt: Date;
 };
 
 export type Envelope = {
@@ -72,16 +64,14 @@ const toEnvelope = (m: MessageRow): Envelope => ({
   sender: m.sender, digest: m.digest, payload: Uint8Array.from(m.payload),
 });
 
-/** Opens a connection; rejects with the server's reason (bad issuer, expired token, ...). */
-function open(opts: ConnectOptions, token: string | undefined, onLost: () => void): Promise<DbConnection> {
+/** Opens a connection; rejects with the server's reason. */
+function open(opts: ConnectOptions, onLost: () => void): Promise<DbConnection> {
   return new Promise((resolve, reject) => {
     let connected = false;
     DbConnection.builder()
       .withUri(opts.uri)
       .withDatabaseName(opts.db)
-      .withToken(token)
       .withCompression('none')
-      .withWSFn(directTokenSocket)
       .onConnect(conn => { connected = true; resolve(conn); })
       .onConnectError((_ctx, err) => reject(err))
       .onDisconnect((_ctx, err) => (connected ? onLost() : reject(err ?? new Error('disconnected'))))
@@ -90,58 +80,44 @@ function open(opts: ConnectOptions, token: string | undefined, onLost: () => voi
 }
 
 export class Client {
-  #opts: ConnectOptions;
-  #timer?: ReturnType<typeof setTimeout>;
   #watches = new Set<Watch>();
   #intentional = false;
-  #closedByUser = false;
-  /** Why calls can't run right now (between connections, or for good), else undefined. */
+  /** Why calls can't run right now, else undefined. */
   #dead?: string;
   #kill!: (e: Error) => void;
-  /** Rejects when the current connection goes away; raced against every call so none hang. */
+  /** Rejects when the connection goes away; raced against every call so none hang. */
   #gone!: Promise<never>;
-  #settle!: (r: 'expired' | 'closed') => void;
-  /** Resolves when the client stops for good: token expired without refresh, or close()/connection lost. */
-  readonly closed = new Promise<'expired' | 'closed'>(r => (this.#settle = r));
+  #settle!: (r: 'closed') => void;
+  /** Resolves when the client stops for good: close() or connection lost. */
+  readonly closed = new Promise<'closed'>(r => (this.#settle = r));
+  /** The proven address, once connect's prove succeeded. */
+  address?: string;
 
-  private constructor(public conn: DbConnection, opts: ConnectOptions, token: string | undefined) {
-    this.#opts = opts;
+  private constructor(public conn: DbConnection) {
     this.#resetGone();
-    if (token) this.#armExpiry(token);
   }
 
   static async connect(opts: ConnectOptions): Promise<Client> {
     let lost = () => {};
-    const conn = await open(opts, opts.token, () => lost());
-    const client = new Client(conn, opts, opts.token);
+    const conn = await open(opts, () => lost());
+    const client = new Client(conn);
     lost = () => client.#lost();
+    if (opts.signer) {
+      try {
+        await conn.reducers.prove({ signature: await opts.signer.signMessage(loginText(conn.identity!.toHexString())) });
+      } catch (e) {
+        client.close();
+        throw e;
+      }
+      client.address = opts.signer.address.toLowerCase();
+    }
     return client;
   }
 
-  createGroup(name: string, opts: { createTopicPolicies: string[] }): Promise<void> {
-    return this.#call(() => this.conn.reducers.createGroup({ name, createTopicPolicies: opts.createTopicPolicies }));
-  }
-
-  createTopic(
-    addr: string,
-    opts: { readPolicies: string[]; writePolicies: string[]; deletePolicies?: string[]; lifetimeSecs?: number }
-  ): Promise<void> {
-    return this.#call(() => this.conn.reducers.createTopic({
-      address: addr,
-      readPolicies: opts.readPolicies,
-      writePolicies: opts.writePolicies,
-      lifetimeSecs: opts.lifetimeSecs === undefined ? undefined : BigInt(opts.lifetimeSecs),
-      deletePolicies: opts.deletePolicies ?? [],
-    }));
-  }
-
-  /** Removes the topic and its messages. Needs one of its deletePolicies, or to be its owner. */
-  deleteTopic(addr: string): Promise<void> {
-    return this.#call(() => this.conn.reducers.deleteTopic({ address: addr }));
-  }
-
-  send(addr: string, payload: Uint8Array): Promise<void> {
-    return this.#call(() => this.conn.reducers.send({ address: addr, payload }));
+  /** Rejects with the server's text when the write is refused. */
+  async send(addr: string, payload: Uint8Array): Promise<void> {
+    const err = await this.#call(() => this.conn.procedures.send({ address: addr, payload }));
+    if (err !== undefined && err !== null) throw new Error(err);
   }
 
   async listTopics(group: string): Promise<TopicInfo[]> {
@@ -151,23 +127,15 @@ export class Client {
       address: t.address,
       name: t.name,
       group: t.groupName,
-      owner: t.owner,
-      readPolicies: t.readPolicies,
-      writePolicies: t.writePolicies,
-      deletePolicies: t.deletePolicies,
-      expiresAt: t.expiresAt ? toDate(t.expiresAt) : undefined,
+      createdAt: toDate(t.createdAt),
+      lastMessageAt: toDate(t.lastMessageAt),
     }));
-  }
-
-  /** True when the server has every auth check turned off (dev mode). */
-  async authDisabled(): Promise<boolean> {
-    return this.#snapshot('SELECT * FROM auth_mode', () => !!this.conn.db.authMode.id.find(0)?.disabled);
   }
 
   /** Messages you're allowed to read, oldest first. Rejects if the topic doesn't exist; empty if you lack the read policy. */
   // ponytail: paging is client-side over the subscribed set; add server-side paging if topics get large.
   async pull(addr: string, opts: { afterId?: bigint; limit?: number } = {}): Promise<Envelope[]> {
-    const id = await this.#requireTopicId(addr);
+    const id = await this.#topicId(addr);
     const rows = await this.#snapshot(`SELECT * FROM my_messages WHERE topic_id = ${id}`,
       () => [...this.conn.db.myMessages.iter()].filter(m => m.topicId === id));
     return rows
@@ -178,9 +146,8 @@ export class Client {
   }
 
   /**
-   * Existing messages in id order (see opts.from), then each new one. Survives token refresh without gaps or
-   * repeats. Returns an unsubscribe function.
-   * onError: unknown or unreadable topic, topic deleted or expired, or failed subscription (the watch stops).
+   * Existing messages in id order (see opts.from), then each new one.  Returns an unsubscribe function.
+   * onError: unknown topic, topic deleted, or failed subscription (the watch stops).
    */
   watch(
     addr: string,
@@ -214,9 +181,7 @@ export class Client {
   }
 
   close() {
-    this.#closedByUser = true;
     this.#intentional = true;
-    clearTimeout(this.#timer);
     this.#fail('connection closed');
     this.conn.disconnect();
     this.#settle('closed');
@@ -246,7 +211,7 @@ export class Client {
       w.onError?.(e instanceof Error ? e : new Error(String(e)));
     };
     let id: bigint;
-    try { id = await this.#readableTopicId(w.addr); } catch (e) { return fail(e); }
+    try { id = await this.#topicId(w.addr); } catch (e) { return fail(e); }
     if (!this.#watches.has(w)) return;
     const conn = this.conn;
     let live = false;
@@ -285,23 +250,8 @@ export class Client {
     };
   }
 
-  /** The topic's id, or throws if it doesn't exist or you can't read it. The server enforces this regardless. */
-  async #readableTopicId(addr: string): Promise<bigint> {
-    const { topic, session, authOff } = await this.#snapshot(
-      [`SELECT * FROM topic WHERE address = ${sqlString(addr)}`, 'SELECT * FROM my_session', 'SELECT * FROM auth_mode'],
-      () => ({
-        topic: [...this.conn.db.topic.iter()].find(t => t.address === addr),
-        session: [...this.conn.db.mySession.iter()][0],
-        authOff: !!this.conn.db.authMode.id.find(0)?.disabled,
-      })
-    );
-    if (!topic) throw new Error(`no such topic ${addr}`);
-    const canRead = authOff || (session && topicAccess({ sub: session.subject, saids: session.policySaids }, topic).read);
-    if (!canRead) throw new Error(`no read access to ${addr}`);
-    return topic.id;
-  }
-
-  async #requireTopicId(addr: string): Promise<bigint> {
+  /** The topic's id, or throws if it doesn't exist. Read filtering is the server's view's job. */
+  async #topicId(addr: string): Promise<bigint> {
     const id = await this.#snapshot(`SELECT * FROM topic WHERE address = ${sqlString(addr)}`,
       () => [...this.conn.db.topic.iter()].find(t => t.address === addr)?.id);
     if (id === undefined) throw new Error(`no such topic ${addr}`);
@@ -318,36 +268,8 @@ export class Client {
     }));
   }
 
-  #armExpiry(token: string) {
-    const ms = decodeExp(token) * 1000 - Date.now();
-    this.#timer = setTimeout(() => void this.#expire(), Math.max(0, Math.min(ms, 2 ** 31 - 1)));
-  }
-
-  async #expire() {
-    this.#intentional = true;
-    this.#fail('token expired');
-    for (const w of this.#watches) w.stop?.();
-    this.conn.disconnect();
-    const token = await this.#opts.onExpired?.().catch(() => undefined);
-    if (this.#closedByUser) return;
-    if (!token) return this.#settle('expired');
-    let conn: DbConnection;
-    try {
-      conn = await open(this.#opts, token, () => this.#lost());
-    } catch {
-      return this.#settle('expired');
-    }
-    if (this.#closedByUser) return conn.disconnect(); // close() was called while we were refreshing
-    this.conn = conn;
-    this.#resetGone();
-    this.#intentional = false;
-    this.#armExpiry(token);
-    for (const w of this.#watches) void this.#subscribeWatch(w);
-  }
-
   #lost() {
     if (this.#intentional) return;
-    clearTimeout(this.#timer);
     this.#fail('connection closed');
     this.#settle('closed');
   }
