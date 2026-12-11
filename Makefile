@@ -9,7 +9,7 @@ DATA_DIR ?= $(CURDIR)/.spacetime-data
 DEPLOY_SERVER ?= maincloud
 DEPLOY_DB     ?= aaronp-relay
 
-.PHONY: dev stop status dev-status build ui auth-off auth-on deploy undeploy show-token publish bump-major bump-minor bump-patch
+.PHONY: dev stop status dev-status build ui deploy undeploy publish bump-major bump-minor bump-patch
 
 PORT       = $(lastword $(subst :, ,$(LISTEN)))
 listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
@@ -36,7 +36,7 @@ stop:
 		else echo "nothing listening on port $$port"; fi; \
 	done
 
-## Report what's running: SpacetimeDB, whether $(DB) is published (and auth mode), web UI.
+## Report what's running: SpacetimeDB, whether $(DB) is published, web UI.
 status:
 	@echo "server ($(SERVER) @ $(LISTEN)):"
 	@spacetime server ping $(SERVER) 2>&1 | tail -1 | sed 's/^/  /'
@@ -45,9 +45,6 @@ status:
 		echo "  published"; \
 	else \
 		echo "  not published — run: make dev"; \
-	fi
-	@if spacetime sql -s $(SERVER) $(DB) "SELECT disabled FROM auth_mode" 2>/dev/null | grep -q true; then \
-		echo "  AUTH DISABLED — run: make auth-on"; \
 	fi
 	@if $(call listening,$(UI_PORT)); then echo "web UI:   http://127.0.0.1:$(UI_PORT)"; else echo "web UI:   not running"; fi
 	@spacetime server ping $(SERVER) >/dev/null 2>&1
@@ -58,31 +55,18 @@ dev-status: status
 build:
 	bun build cli/src/main.ts --compile --outfile dist/relay --define RELAY_SHA=\"$$(git rev-parse --short HEAD)\"
 
-## Start the web reference UI at http://127.0.0.1:5173 (fixed origin = kerits client_id).
+## Start the web reference UI at http://127.0.0.1:5173.
 ui:
 	bun run --cwd web dev
 
-## Dev only: turn every auth check off for $(DB) on $(SERVER) (anyone can create, send and read; no token needed).
-auth-off:
-	spacetime call -s $(SERVER) $(DB) set_auth_disabled true
-
-## Turn auth back on (drops all sessions; clients reconnect with a token).
-auth-on:
-	spacetime call -s $(SERVER) $(DB) set_auth_disabled false
-
 ## Publish the module to $(DEPLOY_DB) on $(DEPLOY_SERVER) (needs `spacetime login`). Keeps data; refuses
-## migrations that would delete it. A first deploy also needs set_config (see README).
+## migrations that would delete it. A first deploy also needs permissions (see README).
 deploy:
 	spacetime publish -s $(DEPLOY_SERVER) $(DEPLOY_DB) --module-path module -y
 
 ## Delete $(DEPLOY_DB) on $(DEPLOY_SERVER) and ALL its data (spacetime asks you to confirm).
 undeploy:
 	spacetime delete -s $(DEPLOY_SERVER) $(DEPLOY_DB)
-
-## Print just the SpacetimeDB CLI login token (no prose) — the value for the SPACETIME_TOKEN CI secret.
-## e.g. make -s show-token | gh secret set SPACETIME_TOKEN
-show-token:
-	@spacetime login show --token | awk '/auth token/ {printf "%s", $$NF}'
 
 ## Bump the client and CLI to the next version together. Commit it, then run `make publish` to release it.
 bump-major bump-minor bump-patch:

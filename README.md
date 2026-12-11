@@ -1,9 +1,10 @@
 # relay
 
-Policy-gated groups and topics on [SpacetimeDB](https://spacetimedb.com). Access is decided entirely by
-kerits policy SAIDs carried in JWTs from `https://oauth.kerits.id` (configurable). Messages are opaque
-bytes in an envelope: `{ id, group, topic, sentAt, sender, digest, payload }`. The server sets
-`sentAt`, `sender` (JWT `sub`) and `digest` (SHA-256 hex of the payload).
+Topics on [SpacetimeDB](https://spacetimedb.com) with key-based access. You identify with a secp256k1 key
+(your identity is its EVM address) and each topic's read and write permissions are lists of addresses, set
+by the module publisher, optionally served from a URL. Messages are opaque bytes in an envelope:
+`{ id, group, topic, sentAt, sender, digest, payload }`. The server sets `sentAt`, `sender` (your address) and
+`digest` (SHA-256 hex of the payload). Topics appear when something is first sent to them.
 
 - **Try it in the browser:** [aaronp.github.io/relay](https://aaronp.github.io/relay/), the hosted reference UI
 - **Use it from your app:** [`@pritzlaff/relay-client`](https://www.npmjs.com/package/@pritzlaff/relay-client), see [Library](#library)
@@ -15,17 +16,48 @@ bytes in an envelope: `{ id, group, topic, sentAt, sender, digest, payload }`. T
 | `client/` | `@pritzlaff/relay-client`, browser + Bun library |
 | `cli/` | `relay` CLI |
 | `web/` | reference web UI (Vite + React), [hosted on GitHub Pages](https://aaronp.github.io/relay/) |
-| `dev-issuer/` | local ES256 issuer for tests and dev (never for production) |
 | `e2e/` | end-to-end tests against a local SpacetimeDB |
+
+## Keys
+
+Your identity is a secp256k1 key. The address is the lowercased `0x` EVM address. On connect the client
+signs `relay login\nidentity: <connection identity>` (EIP-191 `personal_sign`) and calls `prove`, so the
+module knows which address the connection owns. Without a key the connection is unproven and only matches
+lists that contain `"*"`.
+
+```sh
+relay key new          # writes ~/.config/relay/key (mode 0600); --force replaces it
+relay key show         # prints your address
+```
+
+The CLI reads `--key <file>` or `RELAY_KEY_FILE` (default `~/.config/relay/key`). The web UI generates a key
+in `localStorage` on first load, shows the address, and has **Replace key**.
 
 ## Permissions
 
-- **create group**: the token must carry `config.createGroupPolicy` (e.g. your `onboarded` SAID). Until `set_config` sets it, nobody can create groups.
-- **create topic in a group**: the token must carry one of the group's `createTopicPolicies`.
-- **read / write a topic**: the token must carry one of the topic's `readPolicies` / `writePolicies`.
-- **delete a topic**: the token must carry one of the topic's `deletePolicies`. Deleting also removes its messages.
-- Owners (same `sub`) always pass on their own group or topic. Lists are any-of. An empty list means owner only.
-- Group/topic names: `^[a-z0-9][a-z0-9_-]{0,63}$`; topics are addressed `group.topic`. Max payload is 64 KiB.
+Actions are `read` and `write`. Each `(topic, action)` has a list of addresses. Topics are addressed
+`group.topic` (names `^[a-z0-9][a-z0-9_-]{0,63}$`, max payload 64 KiB). Only the identity that published the
+module can change permissions.
+
+```sh
+# fixed keys for one topic and action; "*" means anyone, including unproven connections
+spacetime call -s relay-local aaronp-relay set_topic_keys example.foo write '["0xabc…"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["*"]'
+```
+
+- Addresses compare lowercased. An empty list deletes the row. Fixed keys apply immediately.
+- **Permission URL:** set a template with `set_config`, e.g.
+  `spacetime call -s relay-local aaronp-relay set_config '"https://example.com/{topic}/{action}"' 60`.
+  `{topic}` is the full `group.topic` (URL-encoded), `{action}` is `read` or `write`. The URL must answer
+  200 with a JSON array of address strings, e.g. `["0xabc…","*"]`.
+- Fixed keys for a `(topic, action)` override the URL.
+- The last argument is `cacheSecs` (default 60), how long a URL answer is cached. It is the delay before a
+  revocation takes effect. Changing the URL clears the cache.
+- Fetches time out after 5 s. A timeout, non-200 status, or anything but a JSON array of strings counts as an
+  empty list, so access is denied (and that answer is cached too).
+
+Module API: reducers `prove({ address, signature })` (the client calls it for you), publisher-only
+`set_config(permissionUrl, cacheSecs)` and `set_topic_keys(topic, action, keys)`, and the `send` procedure.
 
 ## Run locally
 
@@ -35,88 +67,46 @@ spacetime server add --url http://127.0.0.1:3025 relay-local --no-fingerprint   
 make dev        # starts SpacetimeDB on 127.0.0.1:3025 in the background (data + logs in .spacetime-data/), publishes
 make status     # what is running; make stop stops it all
 
-bun dev-issuer/src/main.ts                          # prints http://127.0.0.1:7864 and a /mint URL
-spacetime call -s relay-local aaronp-relay set_config http://127.0.0.1:7864 ONBOARDED kerits.policySAIDs '["relay-dev"]'
-
 export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
-export RELAY_TOKEN=$(curl -s 'http://127.0.0.1:7864/mint?sub=alice&saids=ONBOARDED,ABC1235,XYZ,HKI&ttl=3600')
 alias relay='bun cli/src/main.ts'
 
-relay group create --name example --permissions '{"create-topic-policy":"ABC1235"}'
-relay topic create --name foo --group example --permissions '{"read-policy":"XYZ","write-policy":"HKI"}' --lifetime 7d
-relay topic list --group example
+relay key new
+relay key show        # use this address below
+spacetime call -s relay-local aaronp-relay set_topic_keys example.foo write '["<your address>"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["<your address>"]'
 relay send --topic example.foo -m "hello world"
+relay topic list --group example
 relay pull --topic example.foo
 relay pull --topic example.foo --watch
 ```
 
-The dev issuer generates a new key every time it starts, but SpacetimeDB caches JWKS per issuer URL. After
-restarting the issuer, either use a new `PORT=` or restart SpacetimeDB.
-
-`set_config` can only be called by the identity that published the module. Its last argument is the list of
-accepted token audiences. kerits sets `aud` to the client origin, e.g. `http://127.0.0.1:7863` for the CLI.
-**Set it in production.** An empty list accepts any audience, which means a token kerits issued to any other
-app would work here too.
+SpacetimeDB refuses procedure HTTP to localhost and private addresses, so a local database can't use a
+permission URL that points at your machine. Use fixed keys (as above) for local development.
 
 ## Web UI
 
-A three-pane reference UI for developers: connection and token on the left, groups and topics in the middle,
-and the selected topic's messages, send box and live stream on the right. Every parameter is editable, and
-server errors are shown word for word.
+A three-pane reference UI for developers: connection and key on the left, topics in the middle, and the
+selected topic's messages, send box and live stream on the right. Server errors are shown word for word.
 
 ```sh
-make dev                                              # SpacetimeDB on 127.0.0.1:3025 + publish
-spacetime call -s relay-local aaronp-relay set_config https://oauth.kerits.id <onboarded SAID> kerits.policySAIDs \
-  '["http://127.0.0.1:5173"]'
-make ui                                               # then open http://127.0.0.1:5173 (not localhost)
+make dev
+make ui      # then open http://127.0.0.1:5173
 ```
 
-- **Authenticate with kerits** runs PKCE in the browser. The client id is the page origin,
-  `http://127.0.0.1:5173`, and the redirect is `/callback` on that origin. Add that origin to
-  `allowedAudiences`, and set `trustedIssuer` to the wallet server URL you use.
-- Wallet servers other than kerits must allow CORS from `http://127.0.0.1:5173` on discovery and `/token`.
-  kerits already does.
-- The settings and tokens (including the refresh token) are kept in `localStorage`.
+- On first load it generates a key in `localStorage` and shows the address. **Replace key** swaps it.
+  Grant that address read/write with `set_topic_keys` as above.
+- Topics appear once something has been sent to them.
 - SpacetimeDB URL and database changes apply when you click **Reconnect**.
-- The "can read / can write" badges compare your token's SAIDs with each topic's policies (owner always
-  passes). An empty Pull on a readable-looking topic just means no messages.
 
 ### Hosted on GitHub Pages
 
 CI's `pages` job publishes the UI to https://aaronp.github.io/relay/ after every passing push to `master`.
 There it connects to `wss://maincloud.spacetimedb.com` and the `aaronp-relay` database by default.
 
-One-time setup:
-- In the repo, go to **Settings → Pages → Source** and choose **GitHub Actions**.
-- Add the Pages origin to the deployed database's audiences:
-  `spacetime call -s maincloud aaronp-relay set_config https://oauth.kerits.id <onboarded SAID> kerits.policySAIDs '["http://127.0.0.1:7863", "https://aaronp.github.io"]'`
+One-time setup: in the repo, go to **Settings → Pages → Source** and choose **GitHub Actions**.
 
-On the hosted page:
-- The kerits client id is `https://aaronp.github.io`, and the redirect is `/relay/callback`. Pages serves the
-  app as `404.html` for that path, so the redirect still loads the app.
-- **Security caveat:** every `aaronp.github.io/*` site shares that origin, so they also share its
-  `localStorage` (which holds the tokens) and its kerits client id. That's fine for a test page. For anything
-  real, use a custom domain.
-
-## Auth off (dev)
-
-To try groups and topics without any tokens or SAIDs, switch auth off for one database:
-
-```sh
-make auth-off                  # = spacetime call -s relay-local aaronp-relay set_auth_disabled true (admin only)
-RELAY_NO_AUTH=1 relay group create --name test --server ws://127.0.0.1:3025 --db aaronp-relay   # or --no-auth
-make auth-on                   # back on; drops every session, so clients reconnect with a token
-```
-
-While it's off:
-- Any connection is accepted, with or without a token, and the issuer, audience and expiry aren't checked.
-- Your identity is the token's `sub` if you sent one, otherwise your SpacetimeDB identity (hex).
-- Every create and send passes, and everyone can read every topic.
-- Policies are still stored and listed, so you can set them (empty or not) and see them.
-
-Auth is on unless you switch it off. The web UI's **Connect without auth** button connects with no token.
-When auth is off, the web UI shows a red **AUTH DISABLED** banner and `make status` says so too.
-Don't leave it off on maincloud.
+**Security caveat:** every `aaronp.github.io/*` site shares that origin, so they also share its `localStorage`,
+which holds the generated key. That's fine for a test page. For anything real, use a custom domain.
 
 ## Tests
 
@@ -129,13 +119,16 @@ bun run test:e2e    # needs `make dev` running; ~1 min (expiry tests wait for th
 
 ```sh
 make deploy                       # = spacetime publish -s maincloud aaronp-relay --module-path module -y
-spacetime call -s maincloud aaronp-relay set_config https://oauth.kerits.id <onboarded SAID> kerits.policySAIDs \
-  '["http://127.0.0.1:7863", "https://<your web app origin>"]'
+spacetime call -s maincloud aaronp-relay set_topic_keys <group.topic> read '["*"]'   # and/or set_config
 ```
 
-Maincloud database names are shared by everyone, so the default is `aaronp-relay` (`relay` belongs to someone else). `set_config` is only needed after the first deploy. Later deploys keep the data and config. A schema change
-that would delete data is refused instead of applied. To deploy somewhere else, use
-`make deploy DEPLOY_SERVER=… DEPLOY_DB=…`.
+**Breaking change:** the key-auth schema replaces the old one and there is no migration. Republish an existing
+deployment with `--delete-data`:
+`spacetime publish -s maincloud aaronp-relay --module-path module -y --delete-data`.
+
+Maincloud database names are shared by everyone, so the default is `aaronp-relay` (`relay` belongs to someone
+else). Later deploys keep the data and permissions; a schema change that would delete data is refused instead
+of applied. To deploy somewhere else, use `make deploy DEPLOY_SERVER=… DEPLOY_DB=…`.
 
 To undeploy, run `make undeploy`. It runs `spacetime delete -s maincloud aaronp-relay`, which deletes the database
 and all of its data, and asks you to confirm first. If CI deploys still run on `master`, the next one creates
@@ -148,14 +141,9 @@ starts a local SpacetimeDB and runs the e2e tests. If everything passes on a pus
 `make deploy` against maincloud. CI doesn't publish to npm; see [Release to npm](#release-to-npm).
 
 Before the first CI deploy, set up the GitHub repo:
-- **Secret `SPACETIME_TOKEN`:** just the token, not the whole output of `spacetime login show --token`.
-  Set it with
-  `make -s show-token | gh secret set SPACETIME_TOKEN`.
-  Use the identity that first
-  published the database, because it owns the database and is its admin.
+- **Secret `SPACETIME_TOKEN`:** the SpacetimeDB login token (the token line of `spacetime login show --token`).
+  Use the identity that first published the database, because only it can change permissions.
 - **Variable `SPACETIME_DB`** (optional): the database name. The default is `aaronp-relay`.
-
-Then `relay auth` (defaults: `--server wss://maincloud.spacetimedb.com --db aaronp-relay --issuer https://oauth.kerits.id`).
 
 ## Release to npm
 
@@ -174,18 +162,6 @@ schema changed, `make deploy` first (or let CI deploy it), so a release never ge
 When iterating on an app alongside this repo, skip the release with `bun link` (run `bun run build` in `client/`
 after each change, because Vite loads `dist`).
 
-## CLI auth
-
-`relay auth` runs auth-code + PKCE (S256) against the issuer and receives the code on a **fixed** loopback port
-(default `7863`; `--port` / `RELAY_AUTH_PORT`). kerits treats `http://127.0.0.1:<port>` as the client id,
-so a different port is a different client and old refresh tokens stop working. Tokens are stored in
-`~/.config/relay/config.json` (mode 0600). A token with less than 30s left counts as expired. Expired tokens are refreshed automatically when a
-refresh token exists; `pull --watch` reconnects on refresh. `RELAY_TOKEN` overrides the stored token
-and is never refreshed.
-
-The CLI uses whichever of `id_token` / `access_token` carries `kerits.policySAIDs` (flat key or nested
-`kerits.policySAIDs`). Otherwise it uses `id_token`.
-
 ## CLI
 
 The CLI runs on [Bun](https://bun.sh). `relay --version` prints the version and the git SHA it was built from. At
@@ -196,20 +172,20 @@ a terminal, the CLI also checks npm at most once a day and says when a newer ver
 bun install -g @pritzlaff/relay-cli
 relay --version
 
-# Point it at a server. These examples need auth disabled (see "Auth off"); otherwise run `relay auth` instead.
-export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay RELAY_NO_AUTH=1
+# Point it at a server, and make a key (then ask the publisher to grant its address, see "Permissions").
+export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
+relay key new
+relay key show
 
-relay group create --name demo
-relay topic create --name news --group demo --lifetime 7d
-relay topic list --group demo
-relay send --topic demo.news -m "hello"
+relay topic list --group demo [--json]
+relay send --topic demo.news -m "hello"          # or --file <path>
 relay pull --topic demo.news            # read what's there, then exit
 relay pull --topic demo.news --watch    # keep streaming new messages (Ctrl-C to stop)
 relay pull --topic demo.news --after 42 # only messages after id 42 (--json shows ids); also works with --watch
-relay topic delete --name news --group demo
 ```
 
-`relay topic create` also accepts a `"delete-policy"` in `--permissions`.
+Options: `--key <file>` / `RELAY_KEY_FILE` (default `~/.config/relay/key`), `--server`, `--db`. Without a key file
+the CLI connects unproven, which works only where a permission list contains `"*"`.
 
 ## Library
 
@@ -217,39 +193,29 @@ relay topic delete --name news --group demo
 bun add @pritzlaff/relay-client        # or: npm install @pritzlaff/relay-client
 ```
 
-To try the script below, run a local server with auth disabled, from a checkout of this repo:
+To try the script below, run a local server from a checkout of this repo (`make dev`), then grant your key
+access (see [Permissions](#permissions)). The script prints its address; run it once, then grant that address:
 
 ```sh
-make dev        # starts SpacetimeDB in the background and publishes
-make auth-off
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news write '["<address>"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["<address>"]'
 ```
 
-Save this as `relay-demo.ts` in your project and run `bun relay-demo.ts`. It creates the `demo` group, so a second
-run fails with an error unless you change the group name.
+Save this as `relay-demo.ts` and run `bun relay-demo.ts`.
 
 ```ts
-import { connect } from '@pritzlaff/relay-client';
+import { connect, generatePrivateKey, privateKeySigner } from '@pritzlaff/relay-client';
 
-const client = await connect({
-  uri: 'ws://127.0.0.1:3025',
-  db: 'aaronp-relay',
-  // token: '<kerits JWT>',    // leave out only while the server has auth disabled
-});
+// Persist your key somewhere safe in a real app. `signer` is optional: omit it to connect unproven.
+const signer = privateKeySigner(process.env.RELAY_KEY ?? generatePrivateKey());
+console.log('address:', signer.address);
+
+const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay', signer });
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-// Create a group, then a topic in it. Topics are addressed as `group.topic`.
-await client.createGroup('demo', { createTopicPolicies: [] });
-await client.createTopic('demo.news', {
-  readPolicies: [],            // policy SAIDs allowed to read; empty means owner only
-  writePolicies: [],           // policy SAIDs allowed to write
-  lifetimeSecs: 86400,         // optional: the topic expires after a day
-});
-
-console.log(await client.listTopics('demo'));
-
-// Stream: existing messages first, then each new one as it arrives.
+// Stream: existing messages first, then each new one as it arrives. Topics are `group.topic`.
 let seen = 0;
 const allSeen = new Promise<void>(resolve => {
   const stop = client.watch(
@@ -262,10 +228,12 @@ const allSeen = new Promise<void>(resolve => {
   );
 });
 
-// Send. Payloads are bytes, up to 64 KiB.
+// Send. Payloads are bytes, up to 64 KiB. The topic appears when the first message arrives.
 await client.send('demo.news', encode('first'));
 await client.send('demo.news', encode('second'));
 await client.send('demo.news', encode('third'));
+
+console.log(await client.listTopics('demo'));
 
 // Pull: a one-off read, oldest first.
 const page = await client.pull('demo.news', { limit: 2 });
@@ -279,17 +247,8 @@ await allSeen;
 client.close();
 ```
 
-Against a server with auth on, pass a token and refresh it when it expires:
-
-```ts
-const client = await connect({
-  uri: 'wss://maincloud.spacetimedb.com',
-  db: 'aaronp-relay',
-  token,                                     // kerits JWT
-  onExpired: async () => getFreshToken(),    // optional; return undefined to stop
-});
-console.log(await client.closed);            // resolves when the client stops: 'expired' | 'closed'
-```
+`signer` is any `{ address, signMessage(text) }` (the shape of an EVM wallet account), so a wallet can sign
+instead of a raw key. `client.closed` resolves with `'closed'` when the connection ends.
 
 ### Following several topics
 
@@ -308,45 +267,23 @@ stream.add('demo.chat', { from: lastId });   // resume after a msg.id you saved
 stream.remove('demo.alerts');
 console.log(stream.topics);                  // ['demo.news', 'demo.chat']
 stream.close();
-
-await client.deleteTopic('demo.news');       // needs a delete policy, or be the owner
 ```
 
 - Existing messages arrive in id order, then new ones as they're sent. Ids are shared across topics and always
-  increase. Token refresh resumes with no gaps or repeats.
+  increase. Reconnect resumes with no gaps or repeats.
 - Removing a topic and adding it again starts from whatever `from` you pass, so the default replays its history.
-- `onError` fires for a topic that doesn't exist, one you can't read, one that's deleted or expires, or a failed
-  subscription. Create a topic before adding it.
+- `onError` fires for a topic you can't read, or a failed subscription.
 - `client.watch(addr, onMessage, onError, { from })` is the single-topic version, with the same behaviour.
 
 In a TypeScript project, use `"moduleResolution": "bundler"` and leave `noUncheckedIndexedAccess` off, because the
 package's types are its TypeScript source. Vite 5's default build target rejects top-level `await`, so in a Vite
 app call `connect()` inside a function or set `build.target` to `esnext`.
 
-The library sends the JWT directly, not through the SDK's token exchange, because that exchange rewrites
-`exp` and the module needs the real expiry. In Bun and Node (22 or later, which have a global WebSocket)
-it goes in an `Authorization` header. Browsers can't set websocket headers, so there it goes in `?token=`
-on the URL, where proxies may log it.
-
 ## Known issues
 
-1. **Expired-token streams are cut server-side by a sweep, not instantly.** SpacetimeDB doesn't re-check
-   `exp` on open connections and a module can't force-disconnect. A sweep runs every 15s and drops expired
-   sessions, after which the reader receives nothing new. The client library also closes its own
-   connection at `exp`. A misbehaving client can keep the socket open, but it receives nothing new.
-2. **One session per identity.** If a subject connects twice with different tokens, the most recent
-   token's policies and expiry apply to reads.
-3. **Policy freshness = token freshness.** If a wallet stops vouching for a policy, access continues
-   until the token expires.
-4. SpacetimeDB accepts tokens up to ~60s past `exp` at connect time. The module then rejects them,
-   because it checks `exp` itself.
-5. Reads go through one `my_messages` view that recomputes on change (SpacetimeDB 2.12 TypeScript views
+1. **Permission changes lag.** URL answers are cached for `cacheSecs`, so a revoked address keeps access until the
+   cache expires. Fixed keys apply immediately.
+2. Reads go through one `my_messages` view that recomputes on change (SpacetimeDB 2.12 TypeScript views
    take no parameters), and `pull` paging happens on the client. Fine for chat-sized topics.
-6. `from: 'now'` downloads the topic's history to find its end, then discards it. A numeric `from` filters on
+3. `from: 'now'` downloads the topic's history to find its end, then discards it. A numeric `from` filters on
    the server, so prefer it when you have a saved id.
-
-## Still to verify against real kerits
-
-Run `relay auth` once with a real wallet against a database configured for `https://oauth.kerits.id`.
-Decode the stored token and confirm the policy claim's exact key, and whether it's on the ID token or the
-access token.
