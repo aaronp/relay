@@ -6,5 +6,8 @@
 import { type Infer as __Infer } from "spacetimedb";
 
 // Import all procedure arg schemas
+import * as SendProcedure from "../send_procedure";
 
+export type SendArgs = __Infer<typeof SendProcedure.params>;
+export type SendResult = __Infer<typeof SendProcedure.returnType>;
 

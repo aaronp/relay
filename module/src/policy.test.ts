@@ -1,23 +1,5 @@
 import { expect, test } from 'bun:test';
-import { audienceAllowed, missingMessage, parseAddress, readPolicySaids, satisfies, validName } from './policy';
-
-test('readPolicySaids flat key', () =>
-  expect(readPolicySaids({ 'kerits.policySAIDs': ['A', 'B'] }, 'kerits.policySAIDs')).toEqual(['A', 'B']));
-
-test('readPolicySaids nested path', () =>
-  expect(readPolicySaids({ kerits: { policySAIDs: ['A'] } }, 'kerits.policySAIDs')).toEqual(['A']));
-
-test('readPolicySaids missing or malformed -> []', () => {
-  expect(readPolicySaids({}, 'kerits.policySAIDs')).toEqual([]);
-  expect(readPolicySaids({ 'kerits.policySAIDs': 'A' }, 'kerits.policySAIDs')).toEqual([]);
-  expect(readPolicySaids({ 'kerits.policySAIDs': ['A', 3] }, 'kerits.policySAIDs')).toEqual(['A']);
-});
-
-test('satisfies any-of', () => {
-  expect(satisfies(['A', 'B'], ['B', 'C'])).toBe(true);
-  expect(satisfies(['A'], ['C'])).toBe(false);
-  expect(satisfies(['A'], [])).toBe(false);
-});
+import { parseAddress, validName } from './policy';
 
 test('validName', () => {
   for (const ok of ['example', 'a', 'kids-school_2']) expect(validName(ok)).toBe(true);
@@ -28,16 +10,4 @@ test('parseAddress', () => {
   expect(parseAddress('example.foo')).toEqual({ group: 'example', topic: 'foo' });
   expect(parseAddress('example')).toBeNull();
   expect(parseAddress('a.b.c')).toBeNull();
-});
-
-test('missingMessage', () => {
-  expect(missingMessage('send', ['W', 'X'])).toBe('send requires one of [W, X]');
-  expect(missingMessage('send', [])).toBe('send is not permitted');
-});
-
-test('audienceAllowed', () => {
-  expect(audienceAllowed(['relay-cli'], [])).toBe(true); // empty allow-list = any (dev)
-  expect(audienceAllowed(['relay-cli'], ['relay-cli', 'https://web'])).toBe(true);
-  expect(audienceAllowed(['https://evil.example'], ['relay-cli'])).toBe(false);
-  expect(audienceAllowed([], ['relay-cli'])).toBe(false);
 });

@@ -10,29 +10,20 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
-export const AuthMode = __t.object("AuthMode", {
-  id: __t.u32(),
-  disabled: __t.bool(),
+export const Acl = __t.object("Acl", {
+  key: __t.string(),
+  keys: __t.array(__t.string()),
+  fetchedAt: __t.timestamp(),
 });
-export type AuthMode = __Infer<typeof AuthMode>;
+export type Acl = __Infer<typeof Acl>;
 
 export const Config = __t.object("Config", {
   id: __t.u32(),
-  admin: __t.identity(),
-  trustedIssuer: __t.string(),
-  createGroupPolicy: __t.string(),
-  policyClaim: __t.string(),
-  allowedAudiences: __t.array(__t.string()),
+  publisher: __t.identity(),
+  permissionUrl: __t.string(),
+  cacheSecs: __t.u32(),
 });
 export type Config = __Infer<typeof Config>;
-
-export const Group = __t.object("Group", {
-  name: __t.string(),
-  owner: __t.string(),
-  createTopicPolicies: __t.array(__t.string()),
-  createdAt: __t.timestamp(),
-});
-export type Group = __Infer<typeof Group>;
 
 export const Message = __t.object("Message", {
   id: __t.u64(),
@@ -52,31 +43,31 @@ export type MyMessages = __Infer<typeof MyMessages>;
 export const MySession = __t.object("MySession", {});
 export type MySession = __Infer<typeof MySession>;
 
-export const Session = __t.object("Session", {
-  identity: __t.identity(),
-  subject: __t.string(),
-  policySaids: __t.array(__t.string()),
-  expiresAt: __t.timestamp(),
-});
-export type Session = __Infer<typeof Session>;
-
-export const SweepTimer = __t.object("SweepTimer", {
+export const RefreshTimer = __t.object("RefreshTimer", {
   scheduledId: __t.u64(),
   scheduledAt: __t.scheduleAt(),
 });
-export type SweepTimer = __Infer<typeof SweepTimer>;
+export type RefreshTimer = __Infer<typeof RefreshTimer>;
+
+export const Session = __t.object("Session", {
+  identity: __t.identity(),
+  address: __t.string(),
+});
+export type Session = __Infer<typeof Session>;
 
 export const Topic = __t.object("Topic", {
   id: __t.u64(),
   address: __t.string(),
   groupName: __t.string(),
   name: __t.string(),
-  owner: __t.string(),
-  readPolicies: __t.array(__t.string()),
-  writePolicies: __t.array(__t.string()),
   createdAt: __t.timestamp(),
-  expiresAt: __t.option(__t.timestamp()),
-  deletePolicies: __t.array(__t.string()),
+  lastMessageAt: __t.timestamp(),
 });
 export type Topic = __Infer<typeof Topic>;
+
+export const TopicKeys = __t.object("TopicKeys", {
+  key: __t.string(),
+  keys: __t.array(__t.string()),
+});
+export type TopicKeys = __Infer<typeof TopicKeys>;
 

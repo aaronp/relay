@@ -10,7 +10,8 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
-export default {
-  name: __t.string(),
-  createTopicPolicies: __t.array(__t.string()),
+export const params = {
+  address: __t.string(),
+  payload: __t.byteArray(),
 };
+export const returnType = __t.unit()

@@ -11,9 +11,7 @@ import {
 } from "spacetimedb";
 
 export default {
-  address: __t.string(),
-  readPolicies: __t.array(__t.string()),
-  writePolicies: __t.array(__t.string()),
-  lifetimeSecs: __t.option(__t.u64()),
-  deletePolicies: __t.array(__t.string()),
+  topic: __t.string(),
+  action: __t.string(),
+  keys: __t.array(__t.string()),
 };
