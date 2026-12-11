@@ -12,7 +12,5 @@ import {
 
 export default __t.row({
   identity: __t.identity().primaryKey(),
-  subject: __t.string(),
-  policySaids: __t.array(__t.string()).name("policy_saids"),
-  expiresAt: __t.timestamp().name("expires_at"),
+  address: __t.string(),
 });

@@ -1,66 +1,62 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { connect, type Client } from '../client/src';
 import { setup } from './harness';
 
 let env: Awaited<ReturnType<typeof setup>>;
-const clients = new Map<string, Client>();
 beforeAll(async () => { env = await setup(); });
-afterAll(() => { for (const c of clients.values()) c.close(); env?.teardown(); });
+afterAll(() => env?.teardown());
 
-async function as(sub: string, saids: string[]) {
-  if (!clients.has(sub)) clients.set(sub, await connect({ uri: env.uri, db: env.db, token: await env.tokenFor(sub, saids) }));
-  return clients.get(sub)!;
-}
+const enc = (s: string) => new TextEncoder().encode(s);
 
-test('create_group needs the onboarding policy', async () => {
-  await expect((await as('mallory', [])).createGroup('g1', { createTopicPolicies: ['T'] }))
-    .rejects.toThrow('create_group requires one of [ONBOARDED]');
-  await (await as('alice', ['ONBOARDED'])).createGroup('g1', { createTopicPolicies: ['T'] });
+test('send needs a write key', async () => {
+  const { client, address } = await env.user();
+  await expect(client.send('g.t', enc('hi'))).rejects.toThrow('write to g.t is not permitted');
+  env.keys('g.t', 'write', [address]);
+  await client.send('g.t', enc('hi'));
 });
 
-test('duplicate group rejected', async () => {
-  await expect((await as('alice', ['ONBOARDED'])).createGroup('g1', { createTopicPolicies: [] }))
-    .rejects.toThrow('group "g1" already exists');
+test('"*" lets an unproven connection send; sender is "anonymous"', async () => {
+  env.keys('open.t', 'write', ['*']);
+  env.keys('open.t', 'read', ['*']);
+  const a = await env.anon();
+  await a.send('open.t', enc('yo'));
+  const msgs = await a.pull('open.t');
+  expect(msgs.map(m => m.sender)).toEqual(['anonymous']);
 });
 
-test('rejects bad names', async () => {
-  const alice = await as('alice', ['ONBOARDED']);
-  await expect(alice.createGroup('Bad.Name', { createTopicPolicies: [] })).rejects.toThrow('invalid name "Bad.Name"');
-  await expect(alice.createTopic('g1.a.b', { readPolicies: [], writePolicies: [] })).rejects.toThrow('invalid name "g1.a.b"');
+test('first send creates the topic; listTopics shows it', async () => {
+  const { client, address } = await env.user();
+  env.keys('new.t', 'write', [address]);
+  expect(await client.listTopics('new')).toEqual([]);
+  await client.send('new.t', enc('x'));
+  expect(await client.listTopics('new')).toEqual([
+    expect.objectContaining({ address: 'new.t', name: 't', group: 'new' }),
+  ]);
 });
 
-test('create_topic needs group policy; owner implicitly allowed', async () => {
-  await (await as('bob', ['T'])).createTopic('g1.foo', { readPolicies: ['R'], writePolicies: ['W'] });
-  await expect((await as('carol', [])).createTopic('g1.bar', { readPolicies: [], writePolicies: [] }))
-    .rejects.toThrow('create_topic requires one of [T]');
-  await (await as('alice', ['ONBOARDED'])).createTopic('g1.own', { readPolicies: [], writePolicies: [] });
-  await expect((await as('bob', ['T'])).createTopic('g1.foo', { readPolicies: [], writePolicies: [] }))
-    .rejects.toThrow('topic "g1.foo" already exists');
-  await expect((await as('bob', ['T'])).createTopic('nope.foo', { readPolicies: [], writePolicies: [] }))
-    .rejects.toThrow('no such group nope');
+test('checksummed fixed key matches', async () => {
+  const { client, address } = await env.user();
+  env.keys('g.cs', 'write', ['0x' + address.slice(2).toUpperCase()]);
+  await client.send('g.cs', enc('x'));
 });
 
-test('listTopics reports metadata', async () => {
-  const topics = await (await as('carol', [])).listTopics('g1');
-  expect(topics).toContainEqual(expect.objectContaining({
-    address: 'g1.foo', name: 'foo', group: 'g1', owner: 'bob', readPolicies: ['R'], writePolicies: ['W'],
-  }));
-  expect(topics.map(t => t.address).sort()).toEqual(['g1.foo', 'g1.own']);
-});
-
-test('send needs write policy', async () => {
-  await (await as('dave', ['W'])).send('g1.foo', new TextEncoder().encode('hi'));
-  await expect((await as('erin', ['R'])).send('g1.foo', new TextEncoder().encode('hi')))
-    .rejects.toThrow('send requires one of [W]');
+test('send rejects invalid names before fetching', async () => {
+  const { client } = await env.user();
+  for (const bad of ['a/../b', 'x.y?z', ''])
+    await expect(client.send(bad, enc('x'))).rejects.toThrow(`invalid name "${bad}"`);
 });
 
 test('payload size limits', async () => {
-  const dave = await as('dave', ['W']);
-  await dave.send('g1.foo', new Uint8Array(0));
-  await dave.send('g1.foo', new Uint8Array(65536));
-  await expect(dave.send('g1.foo', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
+  const { client, address } = await env.user();
+  env.keys('g.big', 'write', [address]);
+  await client.send('g.big', new Uint8Array(0));
+  await client.send('g.big', new Uint8Array(65536));
+  await expect(client.send('g.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
 });
 
-test('send to unknown topic', async () => {
-  await expect((await as('dave', ['W'])).send('g1.nope', new Uint8Array(1))).rejects.toThrow('no such topic g1.nope');
+test('removing a write key stops sends', async () => {
+  const { client, address } = await env.user();
+  env.keys('cut.t', 'write', [address]);
+  await client.send('cut.t', enc('ok'));
+  env.keys('cut.t', 'write', []);
+  await expect(client.send('cut.t', enc('no'))).rejects.toThrow('write to cut.t is not permitted');
 });

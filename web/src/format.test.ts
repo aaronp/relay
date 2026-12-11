@@ -1,7 +1,5 @@
 import { expect, test } from 'bun:test';
-import { displayPayload, parseSaids } from './format';
-
-test('parseSaids', () => expect(parseSaids(' A, ,B ,A,')).toEqual(['A', 'B']));
+import { displayPayload } from './format';
 
 test('displayPayload', () => {
   expect(displayPayload(new TextEncoder().encode('héllo'))).toBe('héllo');

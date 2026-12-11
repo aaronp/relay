@@ -11,6 +11,7 @@ import {
 } from "spacetimedb";
 
 export default {
-  name: __t.string(),
-  createTopicPolicies: __t.array(__t.string()),
+  topic: __t.string(),
+  action: __t.string(),
+  keys: __t.array(__t.string()),
 };

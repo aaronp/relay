@@ -15,10 +15,6 @@ export default __t.row({
   address: __t.string(),
   groupName: __t.string().name("group_name"),
   name: __t.string(),
-  owner: __t.string(),
-  readPolicies: __t.array(__t.string()).name("read_policies"),
-  writePolicies: __t.array(__t.string()).name("write_policies"),
   createdAt: __t.timestamp().name("created_at"),
-  expiresAt: __t.option(__t.timestamp()).name("expires_at"),
-  deletePolicies: __t.array(__t.string()).name("delete_policies"),
+  lastMessageAt: __t.timestamp().name("last_message_at"),
 });

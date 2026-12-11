@@ -11,9 +11,9 @@ const MAIN = new URL('../cli/src/main.ts', import.meta.url).pathname;
 beforeAll(async () => { env = await setup(); });
 afterAll(() => env?.teardown());
 
-async function relay(token: string, ...args: string[]) {
+async function relay(...args: string[]) {
   const p = Bun.spawn(['bun', MAIN, ...args], {
-    env: { ...process.env, HOME, RELAY_SERVER: env.uri, RELAY_DB: env.db, RELAY_TOKEN: token },
+    env: { ...process.env, HOME, RELAY_SERVER: env.uri, RELAY_DB: env.db, RELAY_NO_UPDATE_CHECK: '1' },
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -21,72 +21,56 @@ async function relay(token: string, ...args: string[]) {
   return { stdout, stderr, code };
 }
 
-test('group create, topic create, list, send, pull', async () => {
-  const tok = await env.tokenFor('alice', ['ONBOARDED']);
-  const ok = async (...a: string[]) => {
-    const r = await relay(tok, ...a);
-    expect(r.stderr).toBe('');
-    expect(r.code).toBe(0);
-    return r.stdout;
-  };
-  await ok('group', 'create', '--name', 'example', '--permissions', '{"create-topic-policy":"ABC1235"}');
-  await ok('topic', 'create', '--name', 'foo', '--group', 'example', '--permissions', '{"read-policy":"XYZ","write-policy":"HKI"}', '--lifetime', '1d');
-  const list = await ok('topic', 'list', '--group', 'example');
-  for (const s of ['foo', 'XYZ', 'HKI']) expect(list).toContain(s);
-  await ok('send', '--topic', 'example.foo', '-m', 'hello world');
-  expect(await ok('pull', '--topic', 'example.foo')).toContain('hello world');
-  const json = JSON.parse((await ok('pull', '--topic', 'example.foo', '--json')).trim());
-  expect(atob(json.payload)).toBe('hello world');
+const ok = async (...a: string[]) => {
+  const r = await relay(...a);
+  expect(r.stderr).toBe('');
+  expect(r.code).toBe(0);
+  return r.stdout;
+};
+
+test('key new then key show prints a 0x address', async () => {
+  await ok('key', 'new');
+  expect((await ok('key', 'show')).trim()).toMatch(/^0x[0-9a-f]{40}$/);
 });
 
-test('pull --after resumes from an id, and topic delete honours delete-policy', async () => {
-  const tok = await env.tokenFor('bob', ['ONBOARDED']);
-  const ok = async (...a: string[]) => {
-    const r = await relay(tok, ...a);
-    expect(r.stderr).toBe('');
-    expect(r.code).toBe(0);
-    return r.stdout;
-  };
-  await ok('group', 'create', '--name', 'del');
-  await ok('topic', 'create', '--name', 't', '--group', 'del', '--permissions', '{"delete-policy":"DEL"}');
-  expect(await ok('topic', 'list', '--group', 'del')).toContain('delete=DEL');
-  await ok('send', '--topic', 'del.t', '-m', 'one');
-  await ok('send', '--topic', 'del.t', '-m', 'two');
+test('key new refuses to overwrite', async () => {
+  const r = await relay('key', 'new');
+  expect(r.code).toBe(1);
+  expect(r.stderr).toContain('exists (use --force)');
+  await ok('key', 'new', '--force');
+});
 
-  const first = JSON.parse((await ok('pull', '--topic', 'del.t', '--json')).trim().split('\n')[0]);
-  const after = await ok('pull', '--topic', 'del.t', '--after', first.id);
-  expect(after).toContain('two');
-  expect(after).not.toContain('one');
-  const bad = await relay(tok, 'pull', '--topic', 'del.t', '--after', 'soon');
+test('send/pull with the CLI key after the publisher grants it', async () => {
+  const addr = (await ok('key', 'show')).trim();
+  env.keys('cli.t', 'write', [addr]);
+  env.keys('cli.t', 'read', [addr]);
+  await ok('send', '--topic', 'cli.t', '-m', 'hello world');
+  await ok('send', '--topic', 'cli.t', '-m', 'second');
+  expect(await ok('pull', '--topic', 'cli.t')).toContain('hello world');
+  const json = JSON.parse((await ok('pull', '--topic', 'cli.t', '--json')).trim().split('\n')[0]);
+  expect(atob(json.payload)).toBe('hello world');
+  const after = await ok('pull', '--topic', 'cli.t', '--after', json.id);
+  expect(after).toContain('second');
+  expect(after).not.toContain('hello world');
+  const bad = await relay('pull', '--topic', 'cli.t', '--after', 'soon');
   expect(bad.code).toBe(1);
   expect(bad.stderr).toContain('invalid --after "soon"');
+});
 
-  const denied = await relay(await env.tokenFor('mallory', []), 'topic', 'delete', '--name', 't', '--group', 'del');
-  expect(denied.code).toBe(1);
-  expect(denied.stderr).toContain('delete_topic requires one of [DEL]');
-
-  await (async () => {
-    const r = await relay(await env.tokenFor('deleter', ['DEL']), 'topic', 'delete', '--name', 't', '--group', 'del');
-    expect(r.stderr).toBe('');
-    expect(r.code).toBe(0);
-  })();
-  expect(await ok('topic', 'list', '--group', 'del')).toBe('');
+test('topic list shows the topic', async () => {
+  const out = await ok('topic', 'list', '--group', 'cli');
+  expect(out).toMatch(/^cli\.t\tlast=\d{4}-/);
 });
 
 test('server error goes to stderr with exit 1', async () => {
-  const r = await relay(await env.tokenFor('mallory', []), 'group', 'create', '--name', 'nope', '--permissions', '{}');
+  const r = await relay('send', '--topic', 'g.t', '-m', 'x');
   expect(r.code).toBe(1);
-  expect(r.stderr).toContain('create_group requires one of [ONBOARDED]');
+  expect(r.stderr).toContain('write to g.t is not permitted');
 });
 
-test('expired token message', async () => {
-  const r = await relay(await env.tokenFor('old', [], -120), 'topic', 'list', '--group', 'example');
+test('a missing --key file is an error', async () => {
+  const missing = join(HOME, 'nope');
+  const r = await relay('send', '--topic', 'cli.t', '-m', 'x', '--key', missing);
   expect(r.code).toBe(1);
-  expect(r.stderr).toContain('token expired — run "relay auth"');
-});
-
-test('token about to expire counts as expired (no refresh available)', async () => {
-  const r = await relay(await env.tokenFor('soon', [], 10), 'topic', 'list', '--group', 'example');
-  expect(r.code).toBe(1);
-  expect(r.stderr).toContain('token expired — run "relay auth"');
+  expect(r.stderr).toContain(`key file ${missing} not found`);
 });

@@ -10,9 +10,8 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
-export default __t.row({
-  name: __t.string().primaryKey(),
-  owner: __t.string(),
-  createTopicPolicies: __t.array(__t.string()).name("create_topic_policies"),
-  createdAt: __t.timestamp().name("created_at"),
-});
+export const params = {
+  address: __t.string(),
+  payload: __t.byteArray(),
+};
+export const returnType = __t.option(__t.string())

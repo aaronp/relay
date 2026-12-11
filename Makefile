@@ -3,60 +3,70 @@ LISTEN ?= 127.0.0.1:3025
 SERVER ?= relay-local
 DB     ?= aaronp-relay
 UI_PORT ?= 5173
+# Own data dir: other local SpacetimeDBs lock the default one (~/.local/share/spacetime/data).
+DATA_DIR ?= $(CURDIR)/.spacetime-data
 # Where `make deploy` publishes.
 DEPLOY_SERVER ?= maincloud
 DEPLOY_DB     ?= aaronp-relay
+# The host clients dial for DEPLOY_SERVER; set_login binds logins to it (see README).
+DEPLOY_HOST   ?= maincloud.spacetimedb.com
 
-.PHONY: dev stop dev-status build ui auth-off auth-on deploy undeploy show-token publish bump-major bump-minor bump-patch
+.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch
 
-## Start SpacetimeDB locally (foreground; Ctrl-C to stop).
+PORT       = $(lastword $(subst :, ,$(LISTEN)))
+listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
+
+## Start SpacetimeDB in the background (log: $(DATA_DIR)/server.log), wait for it, publish the module.
+## Safe to re-run: skips the start if something already listens on $(LISTEN); the publish keeps data.
 dev:
+	@mkdir -p $(DATA_DIR)
 	@spacetime server add --url http://$(LISTEN) $(SERVER) --no-fingerprint >/dev/null 2>&1 || true
-	spacetime start --listen-addr $(LISTEN)
+	@if $(call listening,$(PORT)); then echo "SpacetimeDB already listening on $(LISTEN)"; else \
+		nohup spacetime start --listen-addr $(LISTEN) --data-dir $(DATA_DIR) > $(DATA_DIR)/server.log 2>&1 & \
+		echo "starting SpacetimeDB on $(LISTEN) (log: $(DATA_DIR)/server.log)"; \
+	fi
+	@for i in $$(seq 60); do spacetime server ping $(SERVER) >/dev/null 2>&1 && break; sleep 0.5; done; \
+		spacetime server ping $(SERVER) >/dev/null 2>&1 || { echo "SpacetimeDB didn't come up; see $(DATA_DIR)/server.log"; tail -5 $(DATA_DIR)/server.log; exit 1; }
+	spacetime publish -s $(SERVER) $(DB) --module-path module -y
+	spacetime call -s $(SERVER) $(DB) set_login '"$(LISTEN)"' '"$(DB)"'
+	@echo "ready. Next: make ui, make status, make stop"
 
-## Stop local SpacetimeDB (port $(LISTEN)) and the web UI (port $(UI_PORT)) if they're running.
+## Stop local SpacetimeDB ($(LISTEN)) and the web UI ($(UI_PORT)) if running.
 stop:
-	@for port in $(lastword $(subst :, ,$(LISTEN))) $(UI_PORT); do \
+	@for port in $(PORT) $(UI_PORT); do \
 		pids=$$(lsof -ti tcp:$$port -sTCP:LISTEN); \
-		if [ -n "$$pids" ]; then kill $$pids && echo "stopped port $$port (pid $$pids)"; \
+		if [ -n "$$pids" ]; then kill $$pids 2>/dev/null && echo "stopped port $$port (pid $$pids)" || echo "could not stop port $$port (pid $$pids)"; \
 		else echo "nothing listening on port $$port"; fi; \
 	done
 
-## Report whether local SpacetimeDB is up and whether the $(DB) database is published.
-dev-status:
+## Report what's running: SpacetimeDB, whether $(DB) is published, web UI.
+status:
 	@echo "server ($(SERVER) @ $(LISTEN)):"
 	@spacetime server ping $(SERVER) 2>&1 | tail -1 | sed 's/^/  /'
 	@echo "database $(DB):"
 	@if spacetime describe -s $(SERVER) $(DB) --json >/dev/null 2>&1; then \
 		echo "  published"; \
 	else \
-		echo "  not published — run: spacetime publish -s $(SERVER) $(DB) --module-path module -y"; \
+		echo "  not published — run: make dev"; \
 	fi
-	@if spacetime sql -s $(SERVER) $(DB) "SELECT disabled FROM auth_mode" 2>/dev/null | grep -q true; then \
-		echo "  AUTH DISABLED — run: make auth-on"; \
-	fi
+	@if $(call listening,$(UI_PORT)); then echo "web UI:   http://127.0.0.1:$(UI_PORT)"; else echo "web UI:   not running"; fi
 	@spacetime server ping $(SERVER) >/dev/null 2>&1
+
+dev-status: status
 
 ## Build the standalone `relay` binary into dist/relay.
 build:
 	bun build cli/src/main.ts --compile --outfile dist/relay --define RELAY_SHA=\"$$(git rev-parse --short HEAD)\"
 
-## Start the web reference UI at http://127.0.0.1:5173 (fixed origin = kerits client_id).
+## Start the web reference UI at http://127.0.0.1:5173.
 ui:
 	bun run --cwd web dev
 
-## Dev only: turn every auth check off for $(DB) on $(SERVER) (anyone can create, send and read; no token needed).
-auth-off:
-	spacetime call -s $(SERVER) $(DB) set_auth_disabled true
-
-## Turn auth back on (drops all sessions; clients reconnect with a token).
-auth-on:
-	spacetime call -s $(SERVER) $(DB) set_auth_disabled false
-
 ## Publish the module to $(DEPLOY_DB) on $(DEPLOY_SERVER) (needs `spacetime login`). Keeps data; refuses
-## migrations that would delete it. A first deploy also needs set_config (see README).
+## migrations that would delete it. A first deploy also needs permissions (see README).
 deploy:
 	spacetime publish -s $(DEPLOY_SERVER) $(DEPLOY_DB) --module-path module -y
+	spacetime call -s $(DEPLOY_SERVER) $(DEPLOY_DB) set_login '"$(DEPLOY_HOST)"' '"$(DEPLOY_DB)"'
 
 ## Delete $(DEPLOY_DB) on $(DEPLOY_SERVER) and ALL its data (spacetime asks you to confirm).
 undeploy:

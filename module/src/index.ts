@@ -1,49 +1,52 @@
-import { schema, table, t, SenderError, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
-import { ScheduleAt, Timestamp } from 'spacetimedb';
+import {
+  schema,
+  table,
+  t,
+  SenderError,
+  type InferSchema,
+  type ProcedureCtx,
+  type TransactionCtx,
+  type ViewCtx,
+} from 'spacetimedb/server';
+import { Identity, ScheduleAt, TimeDuration, Timestamp } from 'spacetimedb';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
-import { audienceAllowed, missingMessage, parseAddress, readPolicySaids, satisfies, validName } from './policy';
+import { parseAddress } from './policy';
+import { fillUrl, listAllows, loginText, normalizeKeys, parseKeyList, recoverAddress } from './keys';
 
 const MAX_PAYLOAD = 65536;
-const SWEEP_MICROS = 15_000_000n;
+const REFRESH_MICROS = 15_000_000n;
+const FETCH_TIMEOUT = TimeDuration.fromMillis(5000);
 
 const config = table(
   { name: 'config' },
   {
     id: t.u32().primaryKey(),
-    admin: t.identity(),
-    trustedIssuer: t.string(),
-    createGroupPolicy: t.string(),
-    policyClaim: t.string(),
-    allowedAudiences: t.array(t.string()),
+    publisher: t.identity(),
+    permissionUrl: t.string(),
+    cacheSecs: t.u32(),
+    // Bound into the login text (see set_login); empty = prove refuses.
+    loginHost: t.string(),
+    loginDb: t.string(),
   }
 );
 
-// Dev switch: a row with disabled=true turns off every auth check (no row = auth on). Public so clients can warn.
-const authMode = table(
-  { name: 'auth_mode', public: true },
-  { id: t.u32().primaryKey(), disabled: t.bool() }
-);
-
-// Claims captured at connect: views can't see JWTs, so reads are filtered through this.
+// Address proven by `prove` for this connection; dropped on disconnect.
 const session = table(
   { name: 'session' },
-  {
-    identity: t.identity().primaryKey(),
-    subject: t.string(),
-    policySaids: t.array(t.string()),
-    expiresAt: t.timestamp(),
-  }
+  { identity: t.identity().primaryKey(), address: t.string() }
 );
 
-const group = table(
-  { name: 'group', public: true },
-  {
-    name: t.string().primaryKey(),
-    owner: t.string(),
-    createTopicPolicies: t.array(t.string()),
-    createdAt: t.timestamp(),
-  }
+// Key lists fetched from permissionUrl. key = `${action} ${topic}`.
+const acl = table(
+  { name: 'acl' },
+  { key: t.string().primaryKey(), keys: t.array(t.string()), fetchedAt: t.timestamp() }
+);
+
+// Publisher-set key lists; override the URL. key = `${action} ${topic}`.
+const topicKeys = table(
+  { name: 'topic_keys' },
+  { key: t.string().primaryKey(), keys: t.array(t.string()) }
 );
 
 const topic = table(
@@ -53,13 +56,8 @@ const topic = table(
     address: t.string().unique(),
     groupName: t.string().index('btree'),
     name: t.string(),
-    owner: t.string(),
-    readPolicies: t.array(t.string()),
-    writePolicies: t.array(t.string()),
     createdAt: t.timestamp(),
-    expiresAt: t.option(t.timestamp()),
-    // Last, with a default: lets the auto-migration add it, making existing topics owner-only to delete.
-    deletePolicies: t.array(t.string()).default([]),
+    lastMessageAt: t.timestamp(),
   }
 );
 
@@ -77,188 +75,204 @@ const message = table(
   }
 );
 
-const sweepTimer = table(
-  { name: 'sweep_timer' },
+const refreshTimer = table(
+  { name: 'refresh_timer' },
   {
     scheduledId: t.u64().primaryKey().autoInc(),
     scheduledAt: t.scheduleAt(),
   }
 );
 
-const spacetimedb = schema({ config, authMode, session, group, topic, message, sweepTimer });
+const spacetimedb = schema({ config, session, acl, topicKeys, topic, message, refreshTimer });
 export default spacetimedb;
 
-type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
+type S = InferSchema<typeof spacetimedb>;
+type Db = ViewCtx<S>['db']; // read-only view; reducer/tx dbs satisfy it too
+type Action = 'read' | 'write';
+type AclRow = { key: string; keys: string[]; fetchedAt: Timestamp };
 
-const getConfig = (ctx: Ctx) => ctx.db.config.id.find(0)!;
-const authDisabled = (ctx: { db: { authMode: { id: { find(id: number): { disabled: boolean } | null | undefined } } } }) =>
-  !!ctx.db.authMode.id.find(0)?.disabled;
-const FOREVER = new Timestamp(2n ** 62n);
+const aclKey = (topic: string, action: Action) => `${action} ${topic}`;
+const getConfig = (db: Db) => db.config.id.find(0)!;
 
-/** Verified-issuer, unexpired JWT claims for the caller, or throws. */
-function callerClaims(ctx: Ctx) {
-  const jwt = ctx.senderAuth.jwt;
-  const cfg = getConfig(ctx);
-  // Auth off: anyone, with or without a token; identity is the token's sub if there is one.
-  if (authDisabled(ctx))
-    return {
-      sub: jwt?.subject ?? ctx.sender.toHexString(),
-      saids: jwt ? readPolicySaids(jwt.fullPayload, cfg.policyClaim) : [],
-      expiresAt: FOREVER,
-    };
-  if (!jwt) throw new SenderError('a JWT is required');
-  if (jwt.issuer !== cfg.trustedIssuer) throw new SenderError(`untrusted issuer ${jwt.issuer}`);
-  // Without this, a token kerits issued to any other app (same sub + SAIDs) would work here.
-  if (!audienceAllowed(jwt.audience, cfg.allowedAudiences))
-    throw new SenderError(`token audience [${jwt.audience.join(', ')}] not accepted`);
-  const exp = jwt.fullPayload.exp;
-  if (typeof exp !== 'number') throw new SenderError('token has no exp');
-  const expiresAt = new Timestamp(BigInt(exp) * 1_000_000n);
-  if (expiresAt.microsSinceUnixEpoch <= ctx.timestamp.microsSinceUnixEpoch) throw new SenderError('token expired');
-  return { sub: jwt.subject, saids: readPolicySaids(jwt.fullPayload, cfg.policyClaim), expiresAt };
+/** Fixed keys win; else the cached URL list; else nobody. */
+function keyListFor(db: Db, topic: string, action: Action): string[] {
+  const k = aclKey(topic, action);
+  return db.topicKeys.key.find(k)?.keys ?? db.acl.key.find(k)?.keys ?? [];
 }
 
-type Action = 'create_group' | 'create_topic' | 'send' | 'delete_topic';
+const allowed = (db: Db, topic: string, action: Action, who: string | undefined) =>
+  listAllows(keyListFor(db, topic, action), who);
 
-/** Single gate for every write. */
-// ponytail: policy match only; rate limits / quotas per subject go here when needed.
-function authorize(ctx: Ctx, action: Action, target: { required: string[]; owner?: string }) {
-  const claims = callerClaims(ctx);
-  if (!authDisabled(ctx) && claims.sub !== target.owner && !satisfies(claims.saids, target.required))
-    throw new SenderError(missingMessage(action, target.required));
-  return claims;
+const isStale = (row: { fetchedAt: Timestamp } | null | undefined, now: Timestamp, cacheSecs: number) =>
+  !row || now.microsSinceUnixEpoch - row.fetchedAt.microsSinceUnixEpoch >= BigInt(cacheSecs) * 1_000_000n;
+
+/** True when the URL list for (topic, action) should be (re)fetched. */
+const needsFetch = (db: Db, topic: string, action: Action, now: Timestamp) =>
+  !db.topicKeys.key.find(aclKey(topic, action)) &&
+  isStale(db.acl.key.find(aclKey(topic, action)), now, getConfig(db).cacheSecs);
+
+/** Fetches the key list from permissionUrl. Must run outside a transaction. Any failure = []. */
+function fetchList(ctx: ProcedureCtx<S>, topic: string, action: Action): string[] {
+  const url = ctx.withTx(tx => getConfig(tx.db).permissionUrl);
+  if (!url) return [];
+  try {
+    const res = ctx.http.fetch(fillUrl(url, topic, action), { timeout: FETCH_TIMEOUT });
+    return parseKeyList(res.status, res.text());
+  } catch {
+    return [];
+  }
 }
 
-function requireName(name: string) {
-  if (!validName(name)) throw new SenderError(`invalid name "${name}"`);
-}
-
-function dropTopic(ctx: Ctx, id: bigint) {
-  for (const m of [...ctx.db.message.topicId.filter(id)]) ctx.db.message.id.delete(m.id);
-  ctx.db.topic.id.delete(id);
+function upsertAcl(db: TransactionCtx<S>['db'], row: AclRow) {
+  if (db.acl.key.find(row.key)) db.acl.key.update(row);
+  else db.acl.insert(row);
 }
 
 export const init = spacetimedb.init(ctx => {
-  ctx.db.config.insert({
-    id: 0,
-    admin: ctx.sender,
-    trustedIssuer: 'https://oauth.kerits.id',
-    createGroupPolicy: '',
-    policyClaim: 'kerits.policySAIDs',
-    allowedAudiences: [],
-  });
-  ctx.db.sweepTimer.insert({ scheduledId: 0n, scheduledAt: ScheduleAt.interval(SWEEP_MICROS) });
+  ctx.db.config.insert({ id: 0, publisher: ctx.sender, permissionUrl: '', cacheSecs: 60, loginHost: '', loginDb: '' });
+  ctx.db.refreshTimer.insert({ scheduledId: 0n, scheduledAt: ScheduleAt.interval(REFRESH_MICROS) });
 });
 
-/** Drops expired sessions (cutting their reads) and expired topics with their messages. */
-export const sweep = spacetimedb.reducer({ onSchedule: sweepTimer }, { timer: sweepTimer.rowType }, ctx => {
-  const now = ctx.timestamp.microsSinceUnixEpoch;
-  for (const s of [...ctx.db.session.iter()])
-    if (s.expiresAt.microsSinceUnixEpoch <= now) ctx.db.session.identity.delete(s.identity);
-  for (const tp of [...ctx.db.topic.iter()]) {
-    if (tp.expiresAt && tp.expiresAt.microsSinceUnixEpoch <= now) dropTopic(ctx, tp.id);
+export const onDisconnect = spacetimedb.clientDisconnected(ctx => {
+  ctx.db.session.identity.delete(ctx.sender);
+});
+
+export const prove = spacetimedb.reducer({ address: t.string(), signature: t.string() }, (ctx, { address, signature }) => {
+  const { loginHost: host, loginDb: db } = getConfig(ctx.db);
+  if (!host || !db) throw new SenderError('login not configured');
+  let recovered: string;
+  try {
+    recovered = recoverAddress(loginText({ host, db, identity: ctx.sender.toHexString() }), signature);
+  } catch {
+    throw new SenderError('bad signature');
   }
-});
-
-export const onConnect = spacetimedb.clientConnected(ctx => {
-  if (ctx.sender.isEqual(getConfig(ctx).admin)) return; // the publisher's CLI identity, for set_config
-  const { sub, saids, expiresAt } = callerClaims(ctx);
-  const row = { identity: ctx.sender, subject: sub, policySaids: saids, expiresAt };
+  // A signature over another text still recovers *some* address; only the claimed one counts.
+  if (recovered !== address.trim().toLowerCase()) throw new SenderError('bad signature');
+  const row = { identity: ctx.sender, address: recovered };
   if (ctx.db.session.identity.find(ctx.sender)) ctx.db.session.identity.update(row);
   else ctx.db.session.insert(row);
 });
 
 export const setConfig = spacetimedb.reducer(
-  {
-    trustedIssuer: t.string(),
-    createGroupPolicy: t.string(),
-    policyClaim: t.string(),
-    allowedAudiences: t.array(t.string()),
-  },
+  { permissionUrl: t.string(), cacheSecs: t.u32() },
   (ctx, args) => {
-    const cfg = getConfig(ctx);
-    if (!ctx.sender.isEqual(cfg.admin)) throw new SenderError('admin only');
+    const cfg = getConfig(ctx.db);
+    if (!ctx.sender.isEqual(cfg.publisher)) throw new SenderError('publisher only');
+    if (args.permissionUrl !== cfg.permissionUrl)
+      for (const r of [...ctx.db.acl.iter()]) ctx.db.acl.key.delete(r.key);
     ctx.db.config.id.update({ ...cfg, ...args });
   }
 );
 
-/** Dev only: turns every auth check off (true) or back on (false). Re-enabling drops all sessions. */
-export const setAuthDisabled = spacetimedb.reducer({ disabled: t.bool() }, (ctx, { disabled }) => {
-  if (!ctx.sender.isEqual(getConfig(ctx).admin)) throw new SenderError('admin only');
-  const row = { id: 0, disabled };
-  if (ctx.db.authMode.id.find(0)) ctx.db.authMode.id.update(row);
-  else ctx.db.authMode.insert(row);
-  // Sessions opened while auth was off would otherwise keep reading; everyone reconnects to get one back.
-  if (!disabled) for (const s of [...ctx.db.session.iter()]) ctx.db.session.identity.delete(s.identity);
+/** The host (as clients dial it, host[:port]) and db name clients sign into the login text. */
+export const setLogin = spacetimedb.reducer({ host: t.string(), db: t.string() }, (ctx, { host, db }) => {
+  const cfg = getConfig(ctx.db);
+  if (!ctx.sender.isEqual(cfg.publisher)) throw new SenderError('publisher only');
+  ctx.db.config.id.update({ ...cfg, loginHost: host.trim().toLowerCase(), loginDb: db.trim() });
 });
 
-export const createGroup = spacetimedb.reducer(
-  { name: t.string(), createTopicPolicies: t.array(t.string()) },
-  (ctx, { name, createTopicPolicies }) => {
-    const { sub } = authorize(ctx, 'create_group', { required: [getConfig(ctx).createGroupPolicy].filter(Boolean) });
-    requireName(name);
-    if (ctx.db.group.name.find(name)) throw new SenderError(`group "${name}" already exists`);
-    ctx.db.group.insert({ name, owner: sub, createTopicPolicies, createdAt: ctx.timestamp });
+export const setTopicKeys = spacetimedb.reducer(
+  { topic: t.string(), action: t.string(), keys: t.array(t.string()) },
+  (ctx, { topic, action, keys }) => {
+    if (!ctx.sender.isEqual(getConfig(ctx.db).publisher)) throw new SenderError('publisher only');
+    if (!parseAddress(topic)) throw new SenderError(`invalid name "${topic}"`);
+    if (action !== 'read' && action !== 'write') throw new SenderError('action must be read or write');
+    const key = aclKey(topic, action);
+    const list = normalizeKeys(keys);
+    const exists = ctx.db.topicKeys.key.find(key);
+    if (!list.length) ctx.db.topicKeys.key.delete(key);
+    else if (exists) ctx.db.topicKeys.key.update({ key, keys: list });
+    else ctx.db.topicKeys.insert({ key, keys: list });
   }
 );
 
-export const createTopic = spacetimedb.reducer(
-  {
-    address: t.string(),
-    readPolicies: t.array(t.string()),
-    writePolicies: t.array(t.string()),
-    lifetimeSecs: t.option(t.u64()),
-    deletePolicies: t.array(t.string()),
-  },
-  (ctx, { address, readPolicies, writePolicies, lifetimeSecs, deletePolicies }) => {
-    const addr = parseAddress(address);
-    if (!addr) throw new SenderError(`invalid name "${address}"`);
-    const g = ctx.db.group.name.find(addr.group);
-    if (!g) throw new SenderError(`no such group ${addr.group}`);
-    const { sub } = authorize(ctx, 'create_topic', { required: g.createTopicPolicies, owner: g.owner });
-    if (ctx.db.topic.address.find(address)) throw new SenderError(`topic "${address}" already exists`);
-    ctx.db.topic.insert({
-      id: 0n,
-      address,
-      groupName: addr.group,
-      name: addr.topic,
-      owner: sub,
-      readPolicies,
-      writePolicies,
-      createdAt: ctx.timestamp,
-      expiresAt: lifetimeSecs === undefined
-        ? undefined
-        : new Timestamp(ctx.timestamp.microsSinceUnixEpoch + lifetimeSecs * 1_000_000n),
-      deletePolicies,
-    });
-  }
-);
-
-export const deleteTopic = spacetimedb.reducer({ address: t.string() }, (ctx, { address }) => {
-  const tp = ctx.db.topic.address.find(address);
-  if (!tp) throw new SenderError(`no such topic ${address}`);
-  authorize(ctx, 'delete_topic', { required: tp.deletePolicies, owner: tp.owner });
-  dropTopic(ctx, tp.id);
-});
-
-export const send = spacetimedb.reducer(
+export const send = spacetimedb.procedure(
   { address: t.string(), payload: t.array(t.u8()) },
+  // Returns the error text (or undefined on success) instead of throwing: a procedure throw is reported by
+  // the host as a module-instance "fatal error" (HTTP 500), not an ordinary rejection.
+  t.option(t.string()),
   (ctx, { address, payload }) => {
-    const tp = ctx.db.topic.address.find(address);
-    if (!tp) throw new SenderError(`no such topic ${address}`);
-    const { sub } = authorize(ctx, 'send', { required: tp.writePolicies, owner: tp.owner });
-    if (payload.length > MAX_PAYLOAD)
-      throw new SenderError(`payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`);
-    ctx.db.message.insert({
-      id: 0n,
-      topicId: tp.id,
-      group: tp.groupName,
-      topic: tp.name,
-      sentAt: ctx.timestamp,
-      sender: sub,
-      digest: bytesToHex(sha256(Uint8Array.from(payload))),
-      payload,
+    const addr = parseAddress(address);
+    if (!addr) return `invalid name "${address}"`;
+    if (payload.length > MAX_PAYLOAD) return `payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`;
+
+    // HTTP can't run inside a transaction: decide, fetch, then commit. Denials are returned, not thrown, so
+    // fetched lists (denials included) stay cached. The read list is only fetched once the write is allowed,
+    // so a refused sender can't make the relay fetch more than one (cached) URL.
+    const cache = (tx: { db: TransactionCtx<S>['db']; timestamp: Timestamp }, action: Action, keys?: string[]) => {
+      if (keys) upsertAcl(tx.db, { key: aclKey(address, action), keys, fetchedAt: tx.timestamp });
+    };
+    const denied = (tx: { db: TransactionCtx<S>['db']; sender: Identity }) =>
+      allowed(tx.db, address, 'write', tx.db.session.identity.find(tx.sender)?.address)
+        ? undefined
+        : `write to ${address} is not permitted`;
+
+    const writeKeys = ctx.withTx(tx => needsFetch(tx.db, address, 'write', tx.timestamp))
+      ? fetchList(ctx, address, 'write')
+      : undefined;
+    const gate = ctx.withTx(tx => {
+      cache(tx, 'write', writeKeys);
+      return {
+        err: denied(tx),
+        needRead: !tx.db.topic.address.find(address) && needsFetch(tx.db, address, 'read', tx.timestamp),
+      };
     });
+    if (gate.err) return gate.err;
+    const readKeys = gate.needRead ? fetchList(ctx, address, 'read') : undefined;
+
+    return ctx.withTx(tx => {
+      cache(tx, 'read', readKeys);
+      const err = denied(tx); // the lists may have changed since the gate
+      if (err) return err;
+      const who = tx.db.session.identity.find(tx.sender)?.address;
+      let tp = tx.db.topic.address.find(address);
+      if (tp) tp = tx.db.topic.id.update({ ...tp, lastMessageAt: tx.timestamp });
+      else
+        tp = tx.db.topic.insert({
+          id: 0n,
+          address,
+          groupName: addr.group,
+          name: addr.topic,
+          createdAt: tx.timestamp,
+          lastMessageAt: tx.timestamp,
+        });
+      tx.db.message.insert({
+        id: 0n,
+        topicId: tp.id,
+        group: tp.groupName,
+        topic: tp.name,
+        sentAt: tx.timestamp,
+        sender: who ?? 'anonymous',
+        digest: bytesToHex(sha256(Uint8Array.from(payload))),
+        payload,
+      });
+      return undefined;
+    });
+  }
+);
+
+// ponytail: serial fetches, one per topic per tick; parallelise or only refresh watched topics if topic counts grow.
+export const refreshReads = spacetimedb.procedure(
+  { onSchedule: refreshTimer },
+  { timer: refreshTimer.rowType },
+  t.unit(),
+  ctx => {
+    if (!ctx.sender.isEqual(ctx.databaseIdentity)) return {}; // only the scheduler, not clients
+    const due = ctx.withTx(tx => {
+      for (const r of [...tx.db.acl.iter()]) {
+        const tp = r.key.slice(r.key.indexOf(' ') + 1);
+        if (!tx.db.topic.address.find(tp)) tx.db.acl.key.delete(r.key);
+      }
+      return [...tx.db.topic.iter()]
+        .filter(tp => needsFetch(tx.db, tp.address, 'read', tx.timestamp))
+        .map(tp => tp.address);
+    });
+    if (!due.length) return {};
+    const results = due.map(tp => ({ tp, keys: fetchList(ctx, tp, 'read') }));
+    ctx.withTx(tx => {
+      for (const { tp, keys } of results) upsertAcl(tx.db, { key: aclKey(tp, 'read'), keys, fetchedAt: tx.timestamp });
+    });
+    return {};
   }
 );
 
@@ -275,11 +289,9 @@ export const myMessages = spacetimedb.view(
   { name: 'my_messages', public: true },
   t.array(message.rowType),
   ctx => {
-    const s = ctx.db.session.identity.find(ctx.sender);
-    if (!s) return [];
-    if (authDisabled(ctx)) return [...ctx.db.message.iter()];
+    const who = ctx.db.session.identity.find(ctx.sender)?.address;
     return [...ctx.db.topic.iter()]
-      .filter(tp => tp.owner === s.subject || satisfies(s.policySaids, tp.readPolicies))
+      .filter(tp => allowed(ctx.db, tp.address, 'read', who))
       .flatMap(tp => [...ctx.db.message.topicId.filter(tp.id)]);
   }
 );

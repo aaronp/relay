@@ -2,7 +2,6 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-// kerits uses the origin as client_id, so dev must be exactly http://127.0.0.1:5173.
 // BASE_PATH: where the build is served from ('/relay/' on GitHub Pages).
 export default defineConfig({
   base: process.env.BASE_PATH ?? '/',
