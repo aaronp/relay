@@ -8,7 +8,7 @@ import {
   type TransactionCtx,
   type ViewCtx,
 } from 'spacetimedb/server';
-import { ScheduleAt, TimeDuration, Timestamp } from 'spacetimedb';
+import { Identity, ScheduleAt, TimeDuration, Timestamp } from 'spacetimedb';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { parseAddress } from './policy';
@@ -196,20 +196,35 @@ export const send = spacetimedb.procedure(
     if (!addr) return `invalid name "${address}"`;
     if (payload.length > MAX_PAYLOAD) return `payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`;
 
-    // HTTP can't run inside a transaction: decide, fetch, then commit.
-    const need = ctx.withTx(tx => ({
-      write: needsFetch(tx.db, address, 'write', tx.timestamp),
-      read: !tx.db.topic.address.find(address) && needsFetch(tx.db, address, 'read', tx.timestamp),
-    }));
-    const fetched: { action: Action; keys: string[] }[] = [];
-    if (need.write) fetched.push({ action: 'write', keys: fetchList(ctx, address, 'write') });
-    if (need.read) fetched.push({ action: 'read', keys: fetchList(ctx, address, 'read') });
+    // HTTP can't run inside a transaction: decide, fetch, then commit. Denials are returned, not thrown, so
+    // fetched lists (denials included) stay cached. The read list is only fetched once the write is allowed,
+    // so a refused sender can't make the relay fetch more than one (cached) URL.
+    const cache = (tx: { db: TransactionCtx<S>['db']; timestamp: Timestamp }, action: Action, keys?: string[]) => {
+      if (keys) upsertAcl(tx.db, { key: aclKey(address, action), keys, fetchedAt: tx.timestamp });
+    };
+    const denied = (tx: { db: TransactionCtx<S>['db']; sender: Identity }) =>
+      allowed(tx.db, address, 'write', tx.db.session.identity.find(tx.sender)?.address)
+        ? undefined
+        : `write to ${address} is not permitted`;
 
-    // Returns the denial instead of throwing so the fetched lists (denials included) stay cached.
+    const writeKeys = ctx.withTx(tx => needsFetch(tx.db, address, 'write', tx.timestamp))
+      ? fetchList(ctx, address, 'write')
+      : undefined;
+    const gate = ctx.withTx(tx => {
+      cache(tx, 'write', writeKeys);
+      return {
+        err: denied(tx),
+        needRead: !tx.db.topic.address.find(address) && needsFetch(tx.db, address, 'read', tx.timestamp),
+      };
+    });
+    if (gate.err) return gate.err;
+    const readKeys = gate.needRead ? fetchList(ctx, address, 'read') : undefined;
+
     return ctx.withTx(tx => {
-      for (const f of fetched) upsertAcl(tx.db, { key: aclKey(address, f.action), keys: f.keys, fetchedAt: tx.timestamp });
+      cache(tx, 'read', readKeys);
+      const err = denied(tx); // the lists may have changed since the gate
+      if (err) return err;
       const who = tx.db.session.identity.find(tx.sender)?.address;
-      if (!allowed(tx.db, address, 'write', who)) return `write to ${address} is not permitted`;
       let tp = tx.db.topic.address.find(address);
       if (tp) tp = tx.db.topic.id.update({ ...tp, lastMessageAt: tx.timestamp });
       else
@@ -242,6 +257,7 @@ export const refreshReads = spacetimedb.procedure(
   { timer: refreshTimer.rowType },
   t.unit(),
   ctx => {
+    if (!ctx.sender.isEqual(ctx.databaseIdentity)) return {}; // only the scheduler, not clients
     const due = ctx.withTx(tx => {
       for (const r of [...tx.db.acl.iter()]) {
         const tp = r.key.slice(r.key.indexOf(' ') + 1);
