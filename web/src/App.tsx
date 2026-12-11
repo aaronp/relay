@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { connect, privateKeySigner, type Client, type TopicInfo } from '@pritzlaff/relay-client';
 import { ConnectionPane } from './ConnectionPane';
 import { TopicPane } from './TopicPane';
+import { AdminPane } from './AdminPane';
 import { TopicsPane } from './TopicsPane';
 import { loadKey, loadSettings, saveKey, saveSettings, type Settings } from './session';
 
@@ -13,6 +14,7 @@ export function App() {
   const [session, setSession] = useState(0); // bump to (re)connect
   const [group, setGroup] = useState('');
   const [topics, setTopics] = useState<TopicInfo[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [selected, setSelected] = useState<{ address: string }>();
 
   useEffect(() => {
@@ -24,11 +26,13 @@ export function App() {
       if (cancelled) return conn.close();
       c = conn;
       setClient(conn);
+      conn.admin.isAdmin().then(a => !cancelled && setIsAdmin(a), () => {});
       setConnection('connected');
       setNotice(undefined);
       conn.closed.then(() => {
         if (cancelled) return;
         setClient(null);
+        setIsAdmin(false);
         setConnection('disconnected');
         setNotice('connection closed — click Reconnect');
       });
@@ -37,7 +41,7 @@ export function App() {
       setConnection('disconnected');
       setNotice(`connect failed: ${e instanceof Error ? e.message : e}`);
     });
-    return () => { cancelled = true; c?.close(); setClient(null); };
+    return () => { cancelled = true; c?.close(); setClient(null); setIsAdmin(false); };
     // settings changes apply on Reconnect, not on every keystroke
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
@@ -64,6 +68,7 @@ export function App() {
       />
       {/* key: per-topic state (messages, late Pull results, statuses) never leaks into another topic */}
       <TopicPane key={selected?.address} client={client} topic={selected} />
+      {client && isAdmin && <AdminPane client={client} />}
     </main>
   );
 }
