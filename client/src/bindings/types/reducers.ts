@@ -8,9 +8,11 @@ import { type Infer as __Infer } from "spacetimedb";
 // Import all reducer arg schemas
 import ProveReducer from "../prove_reducer";
 import SetConfigReducer from "../set_config_reducer";
+import SetLoginReducer from "../set_login_reducer";
 import SetTopicKeysReducer from "../set_topic_keys_reducer";
 
 export type ProveParams = __Infer<typeof ProveReducer>;
 export type SetConfigParams = __Infer<typeof SetConfigReducer>;
+export type SetLoginParams = __Infer<typeof SetLoginReducer>;
 export type SetTopicKeysParams = __Infer<typeof SetTopicKeysReducer>;
 

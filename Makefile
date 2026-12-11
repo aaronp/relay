@@ -8,6 +8,8 @@ DATA_DIR ?= $(CURDIR)/.spacetime-data
 # Where `make deploy` publishes.
 DEPLOY_SERVER ?= maincloud
 DEPLOY_DB     ?= aaronp-relay
+# The host clients dial for DEPLOY_SERVER; set_login binds logins to it (see README).
+DEPLOY_HOST   ?= maincloud.spacetimedb.com
 
 .PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch
 
@@ -26,6 +28,7 @@ dev:
 	@for i in $$(seq 60); do spacetime server ping $(SERVER) >/dev/null 2>&1 && break; sleep 0.5; done; \
 		spacetime server ping $(SERVER) >/dev/null 2>&1 || { echo "SpacetimeDB didn't come up; see $(DATA_DIR)/server.log"; tail -5 $(DATA_DIR)/server.log; exit 1; }
 	spacetime publish -s $(SERVER) $(DB) --module-path module -y
+	spacetime call -s $(SERVER) $(DB) set_login '"$(LISTEN)"' '"$(DB)"'
 	@echo "ready. Next: make ui, make status, make stop"
 
 ## Stop local SpacetimeDB ($(LISTEN)) and the web UI ($(UI_PORT)) if running.
@@ -63,6 +66,7 @@ ui:
 ## migrations that would delete it. A first deploy also needs permissions (see README).
 deploy:
 	spacetime publish -s $(DEPLOY_SERVER) $(DEPLOY_DB) --module-path module -y
+	spacetime call -s $(DEPLOY_SERVER) $(DEPLOY_DB) set_login '"$(DEPLOY_HOST)"' '"$(DEPLOY_DB)"'
 
 ## Delete $(DEPLOY_DB) on $(DEPLOY_SERVER) and ALL its data (spacetime asks you to confirm).
 undeploy:

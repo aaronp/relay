@@ -6,5 +6,6 @@ const SIG = '0xb91467e570a6466aa9e9876cbcd013baba02900b8979d43fe208a4a4f339f5fd6
 
 test('privateKeySigner address', () => expect(privateKeySigner(KEY).address).toBe('0x2c7536e3605d9c16a7a3d7b1898e529396a65c23'));
 test('signMessage matches a standard personal_sign', async () => expect(await privateKeySigner(KEY).signMessage('Some data')).toBe(SIG));
-test('loginText', () => expect(loginText('ab12')).toBe('relay login\nidentity: ab12'));
+test('loginText', () =>
+  expect(loginText({ host: '127.0.0.1:3025', db: 'relay', identity: 'ab12' })).toBe('relay login\nhost: 127.0.0.1:3025\ndb: relay\nidentity: ab12'));
 test('generatePrivateKey', () => expect(generatePrivateKey()).toMatch(/^0x[0-9a-f]{64}$/));

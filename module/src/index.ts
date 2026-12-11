@@ -25,6 +25,9 @@ const config = table(
     publisher: t.identity(),
     permissionUrl: t.string(),
     cacheSecs: t.u32(),
+    // Bound into the login text (see set_login); empty = prove refuses.
+    loginHost: t.string(),
+    loginDb: t.string(),
   }
 );
 
@@ -126,7 +129,7 @@ function upsertAcl(db: TransactionCtx<S>['db'], row: AclRow) {
 }
 
 export const init = spacetimedb.init(ctx => {
-  ctx.db.config.insert({ id: 0, publisher: ctx.sender, permissionUrl: '', cacheSecs: 60 });
+  ctx.db.config.insert({ id: 0, publisher: ctx.sender, permissionUrl: '', cacheSecs: 60, loginHost: '', loginDb: '' });
   ctx.db.refreshTimer.insert({ scheduledId: 0n, scheduledAt: ScheduleAt.interval(REFRESH_MICROS) });
 });
 
@@ -135,9 +138,11 @@ export const onDisconnect = spacetimedb.clientDisconnected(ctx => {
 });
 
 export const prove = spacetimedb.reducer({ address: t.string(), signature: t.string() }, (ctx, { address, signature }) => {
+  const { loginHost: host, loginDb: db } = getConfig(ctx.db);
+  if (!host || !db) throw new SenderError('login not configured');
   let recovered: string;
   try {
-    recovered = recoverAddress(loginText(ctx.sender.toHexString()), signature);
+    recovered = recoverAddress(loginText({ host, db, identity: ctx.sender.toHexString() }), signature);
   } catch {
     throw new SenderError('bad signature');
   }
@@ -158,6 +163,13 @@ export const setConfig = spacetimedb.reducer(
     ctx.db.config.id.update({ ...cfg, ...args });
   }
 );
+
+/** The host (as clients dial it, host[:port]) and db name clients sign into the login text. */
+export const setLogin = spacetimedb.reducer({ host: t.string(), db: t.string() }, (ctx, { host, db }) => {
+  const cfg = getConfig(ctx.db);
+  if (!ctx.sender.isEqual(cfg.publisher)) throw new SenderError('publisher only');
+  ctx.db.config.id.update({ ...cfg, loginHost: host.trim().toLowerCase(), loginDb: db.trim() });
+});
 
 export const setTopicKeys = spacetimedb.reducer(
   { topic: t.string(), action: t.string(), keys: t.array(t.string()) },

@@ -36,6 +36,7 @@ import {
 // Import all reducer arg schemas
 import ProveReducer from "./prove_reducer";
 import SetConfigReducer from "./set_config_reducer";
+import SetLoginReducer from "./set_login_reducer";
 import SetTopicKeysReducer from "./set_topic_keys_reducer";
 
 // Import all procedure arg schemas
@@ -88,6 +89,7 @@ const tablesSchema = __schema({
 const reducersSchema = __reducers(
   __reducerSchema("prove", ProveReducer),
   __reducerSchema("set_config", SetConfigReducer),
+  __reducerSchema("set_login", SetLoginReducer),
   __reducerSchema("set_topic_keys", SetTopicKeysReducer),
 );
 

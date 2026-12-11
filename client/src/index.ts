@@ -106,7 +106,12 @@ export class Client {
       try {
         await conn.reducers.prove({
           address: opts.signer.address,
-          signature: await opts.signer.signMessage(loginText(conn.identity!.toHexString())),
+          // host and db come from what we dialled, never from the server: a signature only works on this relay.
+          signature: await opts.signer.signMessage(loginText({
+            host: new URL(opts.uri).host.toLowerCase(),
+            db: opts.db,
+            identity: conn.identity!.toHexString(),
+          })),
         });
       } catch (e) {
         client.close();

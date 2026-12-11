@@ -22,6 +22,7 @@ export async function setup() {
   const clients: Client[] = [];
   const track = (c: Client) => (clients.push(c), c);
   const admin = (reducer: string, ...args: string[]) => run(['call', '-s', SERVER, db, reducer, ...args]);
+  admin('set_login', JSON.stringify(new URL(URI).host), JSON.stringify(db));
   return {
     uri: URI,
     db,

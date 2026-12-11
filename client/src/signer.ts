@@ -4,7 +4,9 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
 export type Signer = { address: string; signMessage(text: string): Promise<string> };
 
-export const loginText = (identityHex: string): string => `relay login\nidentity: ${identityHex}`;
+/** The text a client signs to prove a key. host and db bind it to one relay, so a hostile server can't replay it. */
+export const loginText = ({ host, db, identity }: { host: string; db: string; identity: string }): string =>
+  `relay login\nhost: ${host}\ndb: ${db}\nidentity: ${identity}`;
 
 export const generatePrivateKey = (): string => '0x' + bytesToHex(secp256k1.utils.randomPrivateKey());
 

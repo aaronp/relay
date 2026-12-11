@@ -22,6 +22,8 @@ export const Config = __t.object("Config", {
   publisher: __t.identity(),
   permissionUrl: __t.string(),
   cacheSecs: __t.u32(),
+  loginHost: __t.string(),
+  loginDb: __t.string(),
 });
 export type Config = __Infer<typeof Config>;
 
