@@ -134,9 +134,11 @@ export class Client {
     if (err !== undefined && err !== null) throw new Error(err);
   }
 
-  async listTopics(group: string): Promise<TopicInfo[]> {
-    const rows = await this.#snapshot(`SELECT * FROM topic WHERE group_name = ${sqlString(group)}`,
-      () => [...this.conn.db.topic.iter()].filter(t => t.groupName === group));
+  /** Topics in a group, or every topic when group is omitted. */
+  async listTopics(group?: string): Promise<TopicInfo[]> {
+    const rows = await this.#snapshot(
+      group === undefined ? 'SELECT * FROM topic' : `SELECT * FROM topic WHERE group_name = ${sqlString(group)}`,
+      () => [...this.conn.db.topic.iter()].filter(t => group === undefined || t.groupName === group));
     return rows.map(t => ({
       address: t.address,
       name: t.name,

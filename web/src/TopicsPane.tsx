@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Client, TopicInfo } from '@pritzlaff/relay-client';
 import { Field, Status, useAction } from './ui';
 
@@ -16,27 +16,32 @@ type Props = {
 export function TopicsPane({ client, group, onGroup, topics, onTopics, selected, onSelect }: Props) {
   const load = useAction();
   const [address, setAddress] = useState('');
+  const refresh = () => load.run(async () => {
+    if (!client) throw new Error('not connected');
+    onTopics(await client.listTopics());
+  });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (client) void refresh(); else onTopics([]); }, [client]);
+  const f = group.trim().toLowerCase();
+  const shown = f ? topics.filter(t => t.address.includes(f)) : topics;
 
   return (
     <section className="pane">
-      <h2>Groups &amp; topics</h2>
-      <Field label="Group" value={group} onChange={onGroup} placeholder="example" />
+      <h2>Topics</h2>
+      <Field label="Filter" value={group} onChange={onGroup} placeholder="group or topic" />
       <div className="row">
-        <button disabled={load.busy} onClick={() => load.run(async () => {
-          if (!client) throw new Error('not connected');
-          onTopics(await client.listTopics(group.trim()));
-        })}>Load topics</button>
+        <button disabled={load.busy || !client} onClick={refresh}>Refresh</button>
       </div>
       <Status a={load} />
 
       <ul className="topics">
-        {topics.map(t => (
+        {shown.map(t => (
           <li key={t.address} className={t.address === selected ? 'selected' : ''} onClick={() => onSelect(t)}>
-            <strong>{t.name}</strong>
-            <div className="meta">{t.address} · last message {t.lastMessageAt.toLocaleString()}</div>
+            <strong>{t.address}</strong>
+            <div className="meta">last message {t.lastMessageAt.toLocaleString()}</div>
           </li>
         ))}
-        {!topics.length && <li className="muted">no topics loaded</li>}
+        {!shown.length && <li className="muted">{topics.length ? 'no matching topics' : 'no topics yet'}</li>}
       </ul>
       <p className="muted">Topics appear once something is sent to them. To send the first message, open it by address.</p>
       <form className="row" onSubmit={e => { e.preventDefault(); if (address.trim()) onSelect({ address: address.trim() }); }}>

@@ -10,7 +10,7 @@ import { VERSION, checkForUpdate } from './version';
 const USAGE = `usage:
   relay key new [--force]
   relay key show
-  relay topic list --group <g> [--json]
+  relay topic list [--group <g>] [--json]
   relay send --topic <g.t> (-m <text> | --file <path>)
   relay pull --topic <g.t> [--after <id>] [--watch] [--json]
 options: --server <ws(s)://...> --db <name> --key <file> (or RELAY_KEY_FILE; default ~/.config/relay/key)
@@ -94,7 +94,7 @@ async function run(): Promise<number> {
   try {
     switch (key) {
       case 'topic list': {
-        for (const t of await c.listTopics(need(o.group, 'group')))
+        for (const t of await c.listTopics(o.group))
           console.log(o.json ? JSON.stringify(t) : `${t.address}\tlast=${t.lastMessageAt.toISOString()}`);
         return 0;
       }

@@ -106,7 +106,7 @@ relay key show        # use this address below
 spacetime call -s relay-local aaronp-relay set_topic_keys example.foo write '["<your address>"]'
 spacetime call -s relay-local aaronp-relay set_topic_keys example.foo read '["<your address>"]'
 relay send --topic example.foo -m "hello world"
-relay topic list --group example
+relay topic list [--group example]
 relay pull --topic example.foo
 relay pull --topic example.foo --watch
 ```
@@ -213,7 +213,7 @@ export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
 relay key new
 relay key show
 
-relay topic list --group demo [--json]
+relay topic list [--group demo] [--json]
 relay send --topic demo.news -m "hello"          # or --file <path>
 relay pull --topic demo.news            # read what's there, then exit
 relay pull --topic demo.news --watch    # keep streaming new messages (Ctrl-C to stop)
