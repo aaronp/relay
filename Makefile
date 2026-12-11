@@ -11,7 +11,7 @@ DEPLOY_DB     ?= aaronp-relay
 # The host clients dial for DEPLOY_SERVER; set_login binds logins to it (see README).
 DEPLOY_HOST   ?= maincloud.spacetimedb.com
 
-.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch admin-add admin-remove admin-list
+.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch admin-add admin-remove admin-list ensure-admin
 
 PORT       = $(lastword $(subst :, ,$(LISTEN)))
 listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
@@ -85,6 +85,13 @@ ADMIN_DB     = $(if $(LOCAL),$(DB),$(DEPLOY_DB))
 admin-add admin-remove:
 	@test -n "$(ADDR)" || { echo "usage: make $@ ADDR=0x… [LOCAL=1]"; exit 1; }
 	spacetime call -s $(ADMIN_SERVER) $(ADMIN_DB) $(subst -,_,$(@:admin-%=%))_admin '"$(ADDR)"'
+
+## Generate an admin key into $(ENV_FILE) if it has none, make its address an admin, print the address.
+## Paste RELAY_ADMIN_KEY from $(ENV_FILE) into the web UI's "Replace key" to use the Admin pane.
+ENV_FILE ?= .env.live
+ensure-admin:
+	@addr=$$(bun scripts/admin-key.ts $(ENV_FILE)) || exit 1; \
+		out=$$(spacetime call -s $(ADMIN_SERVER) $(ADMIN_DB) add_admin "\"$$addr\"" 2>&1) || { echo "$$out"; exit 1; }; echo $$addr
 
 ## List admin addresses (the publisher is implicit): make admin-list [LOCAL=1]
 admin-list:

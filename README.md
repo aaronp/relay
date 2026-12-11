@@ -81,6 +81,7 @@ change the config and topic keys, create topics and see per-topic message counts
 for you. Only the publisher adds or removes admins:
 
 ```sh
+make ensure-admin             # key in .env.live (made once), made admin, address printed; paste RELAY_ADMIN_KEY into the UI
 make admin-add ADDR=0x…      # on DEPLOY_SERVER/DEPLOY_DB; add LOCAL=1 for SERVER/DB
 make admin-remove ADDR=0x…
 make admin-list
