@@ -35,6 +35,7 @@ export function TopicPane({ client, topic }: Props) {
 
   if (!topic) return <section className="pane"><h2>Topic</h2><p className="muted">select a topic</p></section>;
 
+  const shared = /^0x[0-9a-f]{40}$/.test(topic.address); // a room: payloads are encrypted, sends need its phrase
   const need = () => {
     if (!client) throw new Error('not connected');
     return client;
@@ -56,6 +57,7 @@ export function TopicPane({ client, topic }: Props) {
         </label>
       </div>
       <Status a={pull} />
+      {shared && <p className="muted">Encrypted room: join it in Rooms with its phrase (and code) to read or send.</p>}
       {streamError && <div className="error">{streamError}</div>}
 
       <ol className="messages">
@@ -63,14 +65,14 @@ export function TopicPane({ client, topic }: Props) {
           <li key={String(m.id)}>
             <span className="time">{m.sentAt.toLocaleTimeString()}</span>
             <span className="sender">{m.sender}</span>
-            <span className="text">{displayPayload(m.payload)}</span>
+            <span className="text">{shared ? <em className="muted">encrypted</em> : displayPayload(m.payload)}</span>
             <div className="meta">#{String(m.id)} · digest {m.digest.slice(0, 12)}… · {m.payload.length} bytes</div>
           </li>
         ))}
         {!messages.length && <li className="muted">no messages shown</li>}
       </ol>
 
-      <form className="row" onSubmit={e => {
+      {!shared && <><form className="row" onSubmit={e => {
         e.preventDefault();
         send.run(async () => {
           await need().send(topic.address, new TextEncoder().encode(text));
@@ -80,7 +82,7 @@ export function TopicPane({ client, topic }: Props) {
         <input className="grow" value={text} onChange={e => setText(e.target.value)} placeholder="message…" />
         <button disabled={send.busy} type="submit">Send</button>
       </form>
-      <Status a={send} />
+      <Status a={send} /></>}
     </section>
   );
 }
