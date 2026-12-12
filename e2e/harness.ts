@@ -28,6 +28,8 @@ export async function setup() {
     db,
     /** Calls a reducer as the publisher; args are JSON literals. */
     admin,
+    /** Runs SQL as the publisher (sees private tables). */
+    sql: (query: string) => run(['sql', '-s', SERVER, db, query]),
     /** Sets the fixed key list for (topic, action) as the publisher; [] removes it. */
     keys: (topic: string, action: 'read' | 'write', list: string[]) =>
       void admin('set_topic_keys', JSON.stringify(topic), JSON.stringify(action), JSON.stringify(list)),

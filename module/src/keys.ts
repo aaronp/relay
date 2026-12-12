@@ -52,3 +52,7 @@ export function parseKeyList(status: number, body: string): string[] {
 
 export const listAllows = (keys: string[], who: string | undefined): boolean =>
   keys.includes('*') || (who !== undefined && keys.includes(who));
+
+/** The text a shared-topic room key signs to authorise one post. */
+export const sharedPostText = (address: string, payloadSha256Hex: string): string =>
+  `relay shared post\ntopic: ${address}\npayload: ${payloadSha256Hex}`;

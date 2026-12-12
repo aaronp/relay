@@ -31,8 +31,17 @@ export type AdminTopicKeys = __Infer<typeof AdminTopicKeys>;
 export const AdminTopicStats = __t.object("AdminTopicStats", {});
 export type AdminTopicStats = __Infer<typeof AdminTopicStats>;
 
+export const AdminUsage = __t.object("AdminUsage", {});
+export type AdminUsage = __Infer<typeof AdminUsage>;
+
 export const AmAdmin = __t.object("AmAdmin", {});
 export type AmAdmin = __Infer<typeof AmAdmin>;
+
+export const CleanupTimer = __t.object("CleanupTimer", {
+  scheduledId: __t.u64(),
+  scheduledAt: __t.scheduleAt(),
+});
+export type CleanupTimer = __Infer<typeof CleanupTimer>;
 
 export const Config = __t.object("Config", {
   id: __t.u32(),
@@ -43,6 +52,15 @@ export const Config = __t.object("Config", {
   loginDb: __t.string(),
 });
 export type Config = __Infer<typeof Config>;
+
+export const Limits = __t.object("Limits", {
+  kind: __t.string(),
+  maxPayload: __t.u32(),
+  perMinute: __t.u32(),
+  maxStoredBytes: __t.u64(),
+  retentionSecs: __t.u32(),
+});
+export type Limits = __Infer<typeof Limits>;
 
 export const Message = __t.object("Message", {
   id: __t.u64(),
@@ -96,4 +114,12 @@ export const TopicStats = __t.object("TopicStats", {
   bytes: __t.u64(),
 });
 export type TopicStats = __Infer<typeof TopicStats>;
+
+export const Usage = __t.object("Usage", {
+  kind: __t.string(),
+  windowStart: __t.timestamp(),
+  count: __t.u32(),
+  storedBytes: __t.u64(),
+});
+export type Usage = __Infer<typeof Usage>;
 

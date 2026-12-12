@@ -38,7 +38,9 @@ import AddAdminReducer from "./add_admin_reducer";
 import CreateTopicReducer from "./create_topic_reducer";
 import ProveReducer from "./prove_reducer";
 import RemoveAdminReducer from "./remove_admin_reducer";
+import SendSharedReducer from "./send_shared_reducer";
 import SetConfigReducer from "./set_config_reducer";
+import SetLimitsReducer from "./set_limits_reducer";
 import SetLoginReducer from "./set_login_reducer";
 import SetTopicKeysReducer from "./set_topic_keys_reducer";
 
@@ -49,7 +51,9 @@ import * as SendProcedure from "./send_procedure";
 import AdminConfigRow from "./admin_config_table";
 import AdminTopicKeysRow from "./admin_topic_keys_table";
 import AdminTopicStatsRow from "./admin_topic_stats_table";
+import AdminUsageRow from "./admin_usage_table";
 import AmAdminRow from "./am_admin_table";
+import LimitsRow from "./limits_table";
 import MyMessagesRow from "./my_messages_table";
 import MySessionRow from "./my_session_table";
 import TopicRow from "./topic_table";
@@ -58,6 +62,17 @@ import TopicRow from "./topic_table";
 
 /** The schema information for all tables in this module. This is defined the same was as the tables would have been defined in the server. */
 const tablesSchema = __schema({
+  limits: __table({
+    name: 'limits',
+    indexes: [
+      { accessor: 'kind', name: 'limits_kind_idx_btree', algorithm: 'btree', columns: [
+        'kind',
+      ] },
+    ],
+    constraints: [
+      { name: 'limits_kind_key', constraint: 'unique', columns: ['kind'] },
+    ],
+  }, LimitsRow),
   topic: __table({
     name: 'topic',
     indexes: [
@@ -97,6 +112,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, AdminTopicStatsRow),
+  adminUsage: __table({
+    name: 'admin_usage',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, AdminUsageRow),
   amAdmin: __table({
     name: 'am_admin',
     indexes: [
@@ -126,7 +148,9 @@ const reducersSchema = __reducers(
   __reducerSchema("create_topic", CreateTopicReducer),
   __reducerSchema("prove", ProveReducer),
   __reducerSchema("remove_admin", RemoveAdminReducer),
+  __reducerSchema("send_shared", SendSharedReducer),
   __reducerSchema("set_config", SetConfigReducer),
+  __reducerSchema("set_limits", SetLimitsReducer),
   __reducerSchema("set_login", SetLoginReducer),
   __reducerSchema("set_topic_keys", SetTopicKeysReducer),
 );

@@ -31,6 +31,7 @@ test('first send creates the topic; listTopics shows it', async () => {
   expect(await client.listTopics('new')).toEqual([
     expect.objectContaining({ address: 'new.t', name: 't', group: 'new' }),
   ]);
+  expect((await client.listTopics()).map(t => t.address)).toContain('new.t'); // no group: every topic
 });
 
 test('checksummed fixed key matches', async () => {

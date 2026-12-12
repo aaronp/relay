@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { fillUrl, listAllows, loginText, normalizeAddress, parseKeyList, recoverAddress } from './keys';
+import { fillUrl, listAllows, loginText, normalizeAddress, parseKeyList, recoverAddress, sharedPostText } from './keys';
 
 // web3.js docs vector: key 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
 const ADDR = '0x2c7536e3605d9c16a7a3d7b1898e529396a65c23';
@@ -35,4 +35,8 @@ test('normalizeAddress', () => {
   expect(normalizeAddress(` ${a} `)).toBe(a.toLowerCase());
   expect(normalizeAddress('bob')).toBeNull();
   expect(normalizeAddress('0x123')).toBeNull();
+});
+test('sharedPostText matches the client', async () => {
+  expect(sharedPostText('0xab', 'cd')).toBe('relay shared post\ntopic: 0xab\npayload: cd');
+  expect(sharedPostText('0xab', 'cd')).toBe((await import('../../client/src/shared')).sharedPostText('0xab', 'cd'));
 });

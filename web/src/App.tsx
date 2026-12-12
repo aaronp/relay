@@ -4,10 +4,18 @@ import { ConnectionPane } from './ConnectionPane';
 import { TopicPane } from './TopicPane';
 import { AdminPane } from './AdminPane';
 import { TopicsPane } from './TopicsPane';
-import { loadKey, loadSettings, saveKey, saveSettings, type Settings } from './session';
+import { RoomsPane } from './RoomsPane';
+import { loadKey, loadSettings, parseRoomLink, saveKey, saveSettings, type Settings } from './session';
 
 export function App() {
+  // A room link renders alone, with its own server/db; saved settings stay untouched.
+  const [link] = useState(() => parseRoomLink(location.hash));
+  return link ? <main className="app focused"><RoomsPane focused server={link.server} db={link.db} /></main> : <FullApp />;
+}
+
+function FullApp() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [applied, setApplied] = useState(settings); // server/db of the last (re)connect, not the half-typed fields
   const [client, setClient] = useState<Client | null>(null);
   const [connection, setConnection] = useState<'connected' | 'connecting' | 'disconnected'>('disconnected');
   const [notice, setNotice] = useState<string>();
@@ -21,6 +29,7 @@ export function App() {
     let cancelled = false;
     let c: Client | undefined;
     setConnection('connecting');
+    setApplied(settings);
     // signer built inside the chain so a bad stored key becomes a `connect failed:` notice
     Promise.resolve().then(() => connect({ uri: settings.server, db: settings.db, signer: privateKeySigner(loadKey()) })).then(conn => {
       if (cancelled) return conn.close();
@@ -68,6 +77,7 @@ export function App() {
       />
       {/* key: per-topic state (messages, late Pull results, statuses) never leaks into another topic */}
       <TopicPane key={selected?.address} client={client} topic={selected} />
+      <RoomsPane server={applied.server} db={applied.db} />
       {client && isAdmin && <AdminPane client={client} />}
     </main>
   );
