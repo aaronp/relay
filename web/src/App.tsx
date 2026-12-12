@@ -4,9 +4,16 @@ import { ConnectionPane } from './ConnectionPane';
 import { TopicPane } from './TopicPane';
 import { AdminPane } from './AdminPane';
 import { TopicsPane } from './TopicsPane';
-import { loadKey, loadSettings, saveKey, saveSettings, type Settings } from './session';
+import { RoomsPane } from './RoomsPane';
+import { loadKey, loadSettings, parseRoomLink, saveKey, saveSettings, type Settings } from './session';
 
 export function App() {
+  // A room link renders alone, with its own server/db; saved settings stay untouched.
+  const [link] = useState(() => parseRoomLink(location.hash));
+  return link ? <main className="app focused"><RoomsPane focused server={link.server} db={link.db} /></main> : <FullApp />;
+}
+
+function FullApp() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [client, setClient] = useState<Client | null>(null);
   const [connection, setConnection] = useState<'connected' | 'connecting' | 'disconnected'>('disconnected');
@@ -68,6 +75,7 @@ export function App() {
       />
       {/* key: per-topic state (messages, late Pull results, statuses) never leaks into another topic */}
       <TopicPane key={selected?.address} client={client} topic={selected} />
+      <RoomsPane server={settings.server} db={settings.db} />
       {client && isAdmin && <AdminPane client={client} />}
     </main>
   );

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { AdminTopic, Client } from '@pritzlaff/relay-client';
+import type { AdminTopic, Client, Kind, Limits } from '@pritzlaff/relay-client';
 import { ago, formatBytes, permsLabel } from './format';
 import { Field, Status, useAction } from './ui';
 
+const KINDS: Kind[] = ['permissioned', 'shared'];
+const LIMIT_FIELDS: (keyof Limits)[] = ['maxPayload', 'perMinute', 'maxStoredBytes', 'retentionSecs'];
 const lines = (s: string) => s.split('\n').map(l => l.trim()).filter(Boolean);
 
 export function AdminPane({ client }: { client: Client }) {
@@ -19,6 +21,24 @@ export function AdminPane({ client }: { client: Client }) {
   const list = useAction();
   const keys = useAction();
   const create = useAction();
+  const [limits, setLimits] = useState<Record<Kind, Record<keyof Limits, string>>>();
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof admin.usage>>>();
+  const lim = useAction();
+  const loadLimits = () => lim.run(async () => {
+    const l = await client.limits();
+    setUsage(await admin.usage());
+    setLimits(Object.fromEntries(KINDS.map(k => [k, Object.fromEntries(LIMIT_FIELDS.map(f => [f, String(l[k][f])]))])) as any);
+  });
+  const saveLimits = (k: Kind) => lim.run(async () => {
+    const v = Object.fromEntries(LIMIT_FIELDS.map(f => {
+      const s = limits![k][f].trim();
+      const n = s === '' ? NaN : Number(s);
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${f} must be an integer of 0 or more`);
+      return [f, n];
+    })) as Limits;
+    await admin.setLimits(k, v);
+    return `${k} saved`;
+  });
 
   const refresh = () => list.run(async () => { setTopics(await admin.topics()); });
   useEffect(() => {
@@ -29,6 +49,7 @@ export function AdminPane({ client }: { client: Client }) {
       setLoaded(true);
     });
     refresh();
+    loadLimits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client]);
 
@@ -89,6 +110,23 @@ export function AdminPane({ client }: { client: Client }) {
           <Status a={keys} />
         </fieldset>
       )}
+
+      <h3>Limits</h3>
+      <p className="muted">0 = unlimited (retention: forever).</p>
+      {limits && KINDS.map(k => (
+        <fieldset key={k}>
+          <legend>{k}{usage && ` · ${usage[k].count} this minute · ${formatBytes(usage[k].storedBytes)} stored`}</legend>
+          <div className="limits">
+            {LIMIT_FIELDS.map(f => (
+              <Field key={f} label={f} value={limits[k][f]}
+                onChange={v => setLimits({ ...limits, [k]: { ...limits[k], [f]: v } })} />
+            ))}
+          </div>
+          <div className="row"><button disabled={lim.busy} onClick={() => saveLimits(k)}>Save</button></div>
+        </fieldset>
+      ))}
+      <div className="row"><button disabled={lim.busy} onClick={loadLimits}>Refresh</button></div>
+      <Status a={lim} />
 
       <h3>New topic</h3>
       <form className="row" onSubmit={e => { e.preventDefault(); create.run(async () => { await admin.createTopic(addr.trim()); await refresh(); return 'created'; }); }}>

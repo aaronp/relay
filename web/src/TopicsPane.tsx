@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Client, TopicInfo } from '@pritzlaff/relay-client';
+import { shortAddr } from './format';
 import { Field, Status, useAction } from './ui';
 
 type Props = {
@@ -37,7 +38,7 @@ export function TopicsPane({ client, group, onGroup, topics, onTopics, selected,
       <ul className="topics">
         {shown.map(t => (
           <li key={t.address} className={t.address === selected ? 'selected' : ''} onClick={() => onSelect(t)}>
-            <strong>{t.address}</strong>
+            <strong>{t.shared ? shortAddr(t.address) : t.address}</strong>{t.shared && <span className="badge no">shared</span>}
             <div className="meta">last message {t.lastMessageAt.toLocaleString()}</div>
           </li>
         ))}

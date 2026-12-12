@@ -63,3 +63,8 @@ table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 3px 6px; }
 tbody tr { cursor: pointer; }
 tbody tr.selected { outline: 1px solid var(--accent); }
+
+.app.focused { display: block; max-width: 720px; margin: 0 auto; }
+.chat { max-height: 50vh; overflow: auto; }
+.qr { display: block; margin: 8px 0; image-rendering: pixelated; background: #fff; }
+.limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0 8px; }
