@@ -12,10 +12,12 @@ import { Identity, ScheduleAt, TimeDuration, Timestamp } from 'spacetimedb';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { parseAddress } from './policy';
-import { fillUrl, listAllows, loginText, normalizeAddress, normalizeKeys, parseKeyList, recoverAddress } from './keys';
+import { fillUrl, listAllows, loginText, normalizeAddress, normalizeKeys, parseKeyList, recoverAddress, sharedPostText } from './keys';
 
-const MAX_PAYLOAD = 65536;
 const REFRESH_MICROS = 15_000_000n;
+// ponytail: 10 s keeps tests fast; raise it if the cleanup scans get expensive.
+const CLEANUP_MICROS = 10_000_000n;
+const WINDOW_MICROS = 60_000_000n;
 const FETCH_TIMEOUT = TimeDuration.fromMillis(5000);
 
 const config = table(
@@ -91,13 +93,97 @@ const refreshTimer = table(
   }
 );
 
-const spacetimedb = schema({ config, session, acl, topicKeys, topic, message, admin, topicStats, refreshTimer });
+// Per-kind budgets; 0 = unlimited (retention: keep forever). A missing row means DEFAULT_LIMITS.
+const limits = table(
+  { name: 'limits', public: true },
+  { kind: t.string().primaryKey(), maxPayload: t.u32(), perMinute: t.u32(), maxStoredBytes: t.u64(), retentionSecs: t.u32() }
+);
+
+// Per-kind fixed one-minute send window and payload bytes currently held.
+const usage = table(
+  { name: 'usage' },
+  { kind: t.string().primaryKey(), windowStart: t.timestamp(), count: t.u32(), storedBytes: t.u64() }
+);
+
+const cleanupTimer = table(
+  { name: 'cleanup_timer' },
+  {
+    scheduledId: t.u64().primaryKey().autoInc(),
+    scheduledAt: t.scheduleAt(),
+  }
+);
+
+const spacetimedb = schema({
+  config, session, acl, topicKeys, topic, message, admin, topicStats, refreshTimer, limits, usage, cleanupTimer,
+});
 export default spacetimedb;
 
 type S = InferSchema<typeof spacetimedb>;
 type Db = ViewCtx<S>['db']; // read-only view; reducer/tx dbs satisfy it too
 type Action = 'read' | 'write';
 type AclRow = { key: string; keys: string[]; fetchedAt: Timestamp };
+
+type Kind = 'permissioned' | 'shared';
+type Tx = { db: TransactionCtx<S>['db']; timestamp: Timestamp };
+
+const KINDS: Kind[] = ['permissioned', 'shared'];
+const DEFAULT_LIMITS = {
+  permissioned: { kind: 'permissioned', maxPayload: 65536, perMinute: 0, maxStoredBytes: 0n, retentionSecs: 0 },
+  shared: { kind: 'shared', maxPayload: 4096, perMinute: 60, maxStoredBytes: 5242880n, retentionSecs: 3600 },
+};
+
+/** Shared topic: the room key's EVM address. Never matches a `group.topic` name. */
+const isShared = (address: string) => /^0x[0-9a-f]{40}$/.test(address);
+const getLimits = (db: Db, kind: Kind) => db.limits.kind.find(kind) ?? DEFAULT_LIMITS[kind];
+
+/** The kind's usage row, with the rate window reset once 60 s have passed. */
+function usageNow({ db, timestamp }: Tx, kind: Kind) {
+  const u = db.usage.kind.find(kind);
+  if (u && timestamp.microsSinceUnixEpoch - u.windowStart.microsSinceUnixEpoch < WINDOW_MICROS) return u;
+  return { kind, windowStart: timestamp, count: 0, storedBytes: u?.storedBytes ?? 0n };
+}
+
+/** Rate, then storage, for one more message of `bytes`; the error text, or undefined when it fits. */
+function overBudget(tx: Tx, kind: Kind, bytes: number): string | undefined {
+  const lim = getLimits(tx.db, kind);
+  const u = usageNow(tx, kind);
+  if (lim.perMinute && u.count >= lim.perMinute) {
+    const left = WINDOW_MICROS - (tx.timestamp.microsSinceUnixEpoch - u.windowStart.microsSinceUnixEpoch);
+    return `${kind} topics are busy; try again in ${Math.ceil(Number(left) / 1e6)}s`;
+  }
+  if (lim.maxStoredBytes && u.storedBytes + BigInt(bytes) > lim.maxStoredBytes) return `${kind} topics are full; try again later`;
+}
+
+function ensureCleanupTimer(db: Tx['db']) {
+  if (!db.cleanupTimer.count()) db.cleanupTimer.insert({ scheduledId: 0n, scheduledAt: ScheduleAt.interval(CLEANUP_MICROS) });
+}
+
+/** Inserts the message (and its topic if missing), bumps topic_stats and usage, ensures the cleanup timer. */
+function store(tx: Tx, kind: Kind, address: string, group: string, name: string, sender: string, payload: number[]) {
+  const { db, timestamp } = tx;
+  let tp = db.topic.address.find(address);
+  if (tp) tp = db.topic.id.update({ ...tp, lastMessageAt: timestamp });
+  else tp = db.topic.insert({ id: 0n, address, groupName: group, name, createdAt: timestamp, lastMessageAt: timestamp });
+  db.message.insert({
+    id: 0n,
+    topicId: tp.id,
+    group: tp.groupName,
+    topic: tp.name,
+    sentAt: timestamp,
+    sender,
+    digest: bytesToHex(sha256(Uint8Array.from(payload))),
+    payload,
+  });
+  const st = db.topicStats.topicId.find(tp.id);
+  const row = { topicId: tp.id, messages: (st?.messages ?? 0n) + 1n, bytes: (st?.bytes ?? 0n) + BigInt(payload.length) };
+  if (st) db.topicStats.topicId.update(row);
+  else db.topicStats.insert(row);
+  const u = usageNow(tx, kind);
+  const next = { ...u, count: u.count + 1, storedBytes: u.storedBytes + BigInt(payload.length) };
+  if (db.usage.kind.find(kind)) db.usage.kind.update(next);
+  else db.usage.insert(next);
+  ensureCleanupTimer(db);
+}
 
 const aclKey = (topic: string, action: Action) => `${action} ${topic}`;
 const getConfig = (db: Db) => db.config.id.find(0)!;
@@ -115,14 +201,16 @@ function keyListFor(db: Db, topic: string, action: Action): string[] {
   return db.topicKeys.key.find(k)?.keys ?? db.acl.key.find(k)?.keys ?? [];
 }
 
+/** Shared topics are readable by anyone (content is end-to-end encrypted); writes go through send_shared. */
 const allowed = (db: Db, topic: string, action: Action, who: string | undefined) =>
-  listAllows(keyListFor(db, topic, action), who);
+  (action === 'read' && isShared(topic)) || listAllows(keyListFor(db, topic, action), who);
 
 const isStale = (row: { fetchedAt: Timestamp } | null | undefined, now: Timestamp, cacheSecs: number) =>
   !row || now.microsSinceUnixEpoch - row.fetchedAt.microsSinceUnixEpoch >= BigInt(cacheSecs) * 1_000_000n;
 
 /** True when the URL list for (topic, action) should be (re)fetched. */
 const needsFetch = (db: Db, topic: string, action: Action, now: Timestamp) =>
+  !isShared(topic) &&
   !db.topicKeys.key.find(aclKey(topic, action)) &&
   isStale(db.acl.key.find(aclKey(topic, action)), now, getConfig(db).cacheSecs);
 
@@ -146,6 +234,7 @@ function upsertAcl(db: TransactionCtx<S>['db'], row: AclRow) {
 export const init = spacetimedb.init(ctx => {
   ctx.db.config.insert({ id: 0, publisher: ctx.sender, permissionUrl: '', cacheSecs: 60, loginHost: '', loginDb: '' });
   ctx.db.refreshTimer.insert({ scheduledId: 0n, scheduledAt: ScheduleAt.interval(REFRESH_MICROS) });
+  ensureCleanupTimer(ctx.db);
 });
 
 export const onDisconnect = spacetimedb.clientDisconnected(ctx => {
@@ -235,7 +324,8 @@ export const send = spacetimedb.procedure(
   (ctx, { address, payload }) => {
     const addr = parseAddress(address);
     if (!addr) return `invalid name "${address}"`;
-    if (payload.length > MAX_PAYLOAD) return `payload too large (${payload.length} > ${MAX_PAYLOAD} bytes)`;
+    const max = ctx.withTx(tx => getLimits(tx.db, 'permissioned').maxPayload);
+    if (payload.length > max) return `payload too large (${payload.length} > ${max} bytes)`;
 
     // HTTP can't run inside a transaction: decide, fetch, then commit. Denials are returned, not thrown, so
     // fetched lists (denials included) stay cached. The read list is only fetched once the write is allowed,
@@ -265,36 +355,70 @@ export const send = spacetimedb.procedure(
       cache(tx, 'read', readKeys);
       const err = denied(tx); // the lists may have changed since the gate
       if (err) return err;
+      const budget = overBudget(tx, 'permissioned', payload.length);
+      if (budget) return budget;
       const who = tx.db.session.identity.find(tx.sender)?.address;
-      let tp = tx.db.topic.address.find(address);
-      if (tp) tp = tx.db.topic.id.update({ ...tp, lastMessageAt: tx.timestamp });
-      else
-        tp = tx.db.topic.insert({
-          id: 0n,
-          address,
-          groupName: addr.group,
-          name: addr.topic,
-          createdAt: tx.timestamp,
-          lastMessageAt: tx.timestamp,
-        });
-      tx.db.message.insert({
-        id: 0n,
-        topicId: tp.id,
-        group: tp.groupName,
-        topic: tp.name,
-        sentAt: tx.timestamp,
-        sender: who ?? 'anonymous',
-        digest: bytesToHex(sha256(Uint8Array.from(payload))),
-        payload,
-      });
-      const st = tx.db.topicStats.topicId.find(tp.id);
-      const row = { topicId: tp.id, messages: (st?.messages ?? 0n) + 1n, bytes: (st?.bytes ?? 0n) + BigInt(payload.length) };
-      if (st) tx.db.topicStats.topicId.update(row);
-      else tx.db.topicStats.insert(row);
+      store(tx, 'permissioned', address, addr.group, addr.topic, who ?? 'anonymous', payload);
       return undefined;
     });
   }
 );
+
+/** Posts to a shared topic. roomSig proves the room key; the stored sender is always anonymous. */
+export const sendShared = spacetimedb.reducer(
+  { address: t.string(), payload: t.array(t.u8()), roomSig: t.string() },
+  (ctx, { address, payload, roomSig }) => {
+    if (!isShared(address)) throw new SenderError(`invalid shared topic "${address}"`);
+    const max = getLimits(ctx.db, 'shared').maxPayload;
+    if (payload.length > max) throw new SenderError(`payload too large (${payload.length} > ${max} bytes)`);
+    let signer = '';
+    try {
+      signer = recoverAddress(sharedPostText(address, bytesToHex(sha256(Uint8Array.from(payload)))), roomSig);
+    } catch {}
+    if (signer !== address) throw new SenderError('bad room signature');
+    const budget = overBudget(ctx, 'shared', payload.length);
+    if (budget) throw new SenderError(budget);
+    store(ctx, 'shared', address, '', address, 'anonymous', payload);
+  }
+);
+
+export const setLimits = spacetimedb.reducer(
+  { kind: t.string(), maxPayload: t.u32(), perMinute: t.u32(), maxStoredBytes: t.u64(), retentionSecs: t.u32() },
+  (ctx, row) => {
+    if (!isAdmin(ctx.db, ctx.sender)) throw new SenderError('admin only');
+    if (row.kind !== 'permissioned' && row.kind !== 'shared') throw new SenderError('kind must be permissioned or shared');
+    if (row.retentionSecs > 2592000) throw new SenderError('retentionSecs must be at most 2592000');
+    if (ctx.db.limits.kind.find(row.kind)) ctx.db.limits.kind.update(row);
+    else ctx.db.limits.insert(row);
+    ensureCleanupTimer(ctx.db);
+  }
+);
+
+// ponytail: full message scan every tick; add a sentAt index or a per-topic scan if messages get large.
+export const cleanup = spacetimedb.reducer({ onSchedule: cleanupTimer }, { timer: cleanupTimer.rowType }, ctx => {
+  if (!ctx.sender.isEqual(ctx.databaseIdentity)) return; // only the scheduler, not clients
+  const { db } = ctx;
+  for (const kind of KINDS) {
+    const { retentionSecs } = getLimits(db, kind);
+    if (!retentionSecs) continue;
+    const cutoff = ctx.timestamp.microsSinceUnixEpoch - BigInt(retentionSecs) * 1_000_000n;
+    let freed = 0n;
+    for (const m of [...db.message.iter()]) {
+      if ((m.group === '') !== (kind === 'shared') || m.sentAt.microsSinceUnixEpoch >= cutoff) continue;
+      db.message.id.delete(m.id);
+      freed += BigInt(m.payload.length);
+    }
+    const u = db.usage.kind.find(kind);
+    if (u && freed) db.usage.kind.update({ ...u, storedBytes: u.storedBytes > freed ? u.storedBytes - freed : 0n });
+  }
+  for (const tp of [...db.topic.groupName.filter('')]) {
+    if (!db.message.topicId.filter(tp.id).next().done) continue;
+    db.topic.id.delete(tp.id);
+    db.topicStats.topicId.delete(tp.id);
+    db.acl.key.delete(aclKey(tp.address, 'read'));
+    db.acl.key.delete(aclKey(tp.address, 'write'));
+  }
+});
 
 // ponytail: serial fetches, one per topic per tick; parallelise or only refresh watched topics if topic counts grow.
 export const refreshReads = spacetimedb.procedure(
@@ -368,4 +492,10 @@ export const adminTopicStats = spacetimedb.view(
   { name: 'admin_topic_stats', public: true },
   t.array(topicStats.rowType),
   ctx => (isAdmin(ctx.db, ctx.sender) ? [...ctx.db.topicStats.iter()] : [])
+);
+
+export const adminUsage = spacetimedb.view(
+  { name: 'admin_usage', public: true },
+  t.array(usage.rowType),
+  ctx => (isAdmin(ctx.db, ctx.sender) ? [...ctx.db.usage.iter()] : [])
 );

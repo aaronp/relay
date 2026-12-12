@@ -10,7 +10,9 @@ import AddAdminReducer from "../add_admin_reducer";
 import CreateTopicReducer from "../create_topic_reducer";
 import ProveReducer from "../prove_reducer";
 import RemoveAdminReducer from "../remove_admin_reducer";
+import SendSharedReducer from "../send_shared_reducer";
 import SetConfigReducer from "../set_config_reducer";
+import SetLimitsReducer from "../set_limits_reducer";
 import SetLoginReducer from "../set_login_reducer";
 import SetTopicKeysReducer from "../set_topic_keys_reducer";
 
@@ -18,7 +20,9 @@ export type AddAdminParams = __Infer<typeof AddAdminReducer>;
 export type CreateTopicParams = __Infer<typeof CreateTopicReducer>;
 export type ProveParams = __Infer<typeof ProveReducer>;
 export type RemoveAdminParams = __Infer<typeof RemoveAdminReducer>;
+export type SendSharedParams = __Infer<typeof SendSharedReducer>;
 export type SetConfigParams = __Infer<typeof SetConfigReducer>;
+export type SetLimitsParams = __Infer<typeof SetLimitsReducer>;
 export type SetLoginParams = __Infer<typeof SetLoginReducer>;
 export type SetTopicKeysParams = __Infer<typeof SetTopicKeysReducer>;
 
