@@ -2,6 +2,7 @@ import { DbConnection } from './bindings';
 import { loginText, type Signer } from './signer';
 
 export { displayText } from './text';
+export { deriveShared, normalizeCode, normalizePhrase, openMessage, sealMessage, sharedPostText, type Inner, type SharedKeys } from './shared';
 export { generatePrivateKey, loginText, privateKeySigner, type Signer } from './signer';
 export { setGlobalLogLevel as setLogLevel } from 'spacetimedb';
 
