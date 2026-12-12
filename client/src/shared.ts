@@ -1,8 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { privateKeySigner, type Signer } from './signer';
-import { recoverAddress } from '../../module/src/keys';
+import { privateKeySigner, recoverAddress, type Signer } from './signer';
 
 export type SharedKeys = { address: string; roomKey: string; aesKey: Uint8Array };
 export type Inner = { v: 1; publicKey: string; sentAt: number; content: string; hash: string; signature: string };
