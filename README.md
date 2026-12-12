@@ -225,10 +225,12 @@ Releases run from your machine. The client and CLI share a version.
 make bump-patch      # or bump-minor, bump-major
 git commit -am "release x.y.z"
 export NPM_TOKEN=... # a granular npm access token with write access to the @pritzlaff scope
-make publish         # skips any version that's already on npm
+make publish         # skips any version that's already on npm, then tags HEAD vx.y.z
+git push origin vx.y.z
 ```
 
-Commit before publishing, because `relay --version` reports the commit the build came from. If the client's
+Commit before publishing (`make publish` refuses a dirty tree), because `relay --version` reports the commit the
+build came from and the tag goes on that commit. If the client's
 schema changed, `make deploy` first (or let CI deploy it), so a release never gets ahead of the live module.
 
 When iterating on an app alongside this repo, skip the release with `bun link` (run `bun run build` in `client/`

@@ -102,8 +102,9 @@ bump-major bump-minor bump-patch:
 	@for pkg in client cli; do ( cd $$pkg && bun pm version $(@:bump-%=%) --no-git-tag-version ); done
 
 ## Publish the client, then the CLI, to npm (needs NPM_TOKEN; .npmrc maps it to the registry). Skips any version
-## that's already out; bump a package.json to release it.
+## that's already out; bump a package.json to release it. Then tags the commit v<version> (push the tag yourself).
 publish:
+	@git diff --quiet HEAD || { echo "commit first: the release is built from, and tagged at, HEAD"; exit 1; }
 	@set -e; for pkg in client cli; do ( \
 		cd $$pkg; \
 		spec=$$(bun -p "const p = require('./package.json'); p.name + '@' + p.version"); \
@@ -114,3 +115,9 @@ publish:
 			bun publish; \
 		fi \
 	); done
+	@v=v$$(bun -p "require('./client/package.json').version"); \
+		if git rev-parse -q --verify "refs/tags/$$v" >/dev/null; then \
+			[ "$$(git rev-list -n1 $$v)" = "$$(git rev-parse HEAD)" ] || echo "warning: tag $$v already exists on another commit"; \
+		else \
+			git tag -a "$$v" -m "release $$v" && echo "tagged $$v; push it with: git push origin $$v"; \
+		fi
