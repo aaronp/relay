@@ -1,4 +1,5 @@
 import { DbConnection } from './bindings';
+import { deriveShared, openMessage, sealMessage } from './shared';
 import { loginText, type Signer } from './signer';
 
 export { displayText } from './text';
@@ -19,6 +20,8 @@ export type TopicInfo = {
   group: string;
   createdAt: Date;
   lastMessageAt: Date;
+  /** A shared topic (anonymous room): its group is ''. */
+  shared: boolean;
 };
 
 export type Envelope = {
@@ -52,8 +55,30 @@ export type TopicStream = {
   close(): void;
 };
 
+export type Kind = 'permissioned' | 'shared';
+/** 0 = unlimited (retentionSecs: keep forever). */
+export type Limits = { maxPayload: number; perMinute: number; maxStoredBytes: number; retentionSecs: number };
+/** Same as the module's; applies when the limits table has no row for a kind. */
+const DEFAULT_LIMITS: Record<Kind, Limits> = {
+  permissioned: { maxPayload: 65536, perMinute: 0, maxStoredBytes: 0, retentionSecs: 0 },
+  shared: { maxPayload: 4096, perMinute: 60, maxStoredBytes: 5242880, retentionSecs: 3600 },
+};
+
+export type SharedMessage = { id: bigint; publicKey: string; content: string; sentAt: Date };
+export type SharedTopic = {
+  address: string;
+  /** Rejects with the server's text. */
+  send(content: string): Promise<void>;
+  /** Verified messages only, oldest first; [] for an empty or unknown room. */
+  pull(): Promise<SharedMessage[]>;
+  /** History, then each new verified message. Returns an unsubscribe function. */
+  watch(onMessage: (m: SharedMessage) => void, onError?: (e: Error) => void): () => void;
+};
+
 type Watch = {
-  addr: string; onMessage: (e: Envelope) => void; onError?: (err: Error) => void;
+  addr: string;
+  /** Follow the shared room by topic string (survives the topic row being deleted and re-created) instead of by topic id. */
+  shared?: boolean; onMessage: (e: Envelope) => void; onError?: (err: Error) => void;
   /** Highest message id handled; anything at or below it is skipped. */
   cursor: bigint;
   /** from: 'now': start after what the topic already holds when the subscription applies. */
@@ -62,7 +87,14 @@ type Watch = {
 };
 
 const sqlString = (s: string) => `'${s.replace(/'/g, "''")}'`;
-const toDate = (ts: { microsSinceUnixEpoch: bigint }) => new Date(Number(ts.microsSinceUnixEpoch / 1000n));
+type Ts = { microsSinceUnixEpoch: bigint };
+const toDate = (ts: Ts) => new Date(Number(ts.microsSinceUnixEpoch / 1000n));
+const toTopicInfo = (t: { address: string; name: string; groupName: string; createdAt: Ts; lastMessageAt: Ts }): TopicInfo => ({
+  address: t.address, name: t.name, group: t.groupName,
+  createdAt: toDate(t.createdAt), lastMessageAt: toDate(t.lastMessageAt), shared: t.groupName === '',
+});
+const sharedSql = (addr: string) => `SELECT * FROM my_messages WHERE topic = ${sqlString(addr)}`;
+const isShared = (addr: string) => (m: MessageRow) => m.group === '' && m.topic === addr;
 const toEnvelope = (m: MessageRow): Envelope => ({
   id: m.id, group: m.group, topic: m.topic, sentAt: toDate(m.sentAt),
   sender: m.sender, digest: m.digest, payload: Uint8Array.from(m.payload),
@@ -140,13 +172,57 @@ export class Client {
     const rows = await this.#snapshot(
       group === undefined ? 'SELECT * FROM topic' : `SELECT * FROM topic WHERE group_name = ${sqlString(group)}`,
       () => [...this.conn.db.topic.iter()].filter(t => group === undefined || t.groupName === group));
-    return rows.map(t => ({
-      address: t.address,
-      name: t.name,
-      group: t.groupName,
-      createdAt: toDate(t.createdAt),
-      lastMessageAt: toDate(t.lastMessageAt),
-    }));
+    return rows.map(toTopicInfo);
+  }
+
+  /** Per-kind limits from the public table, defaults filled in. */
+  async limits(): Promise<Record<Kind, Limits>> {
+    const rows = await this.#snapshot('SELECT * FROM limits', () => [...this.conn.db.limits.iter()]);
+    const out = { ...DEFAULT_LIMITS };
+    for (const r of rows) {
+      if (r.kind in out) out[r.kind as Kind] = { maxPayload: r.maxPayload, perMinute: r.perMinute, maxStoredBytes: Number(r.maxStoredBytes), retentionSecs: r.retentionSecs };
+    }
+    return out;
+  }
+
+  /**
+   * Joins the anonymous room named by phrase (and code). Meant for an unproven client (`connect({ uri, db })`
+   * with no signer): the relay stores every post as 'anonymous'; `identity` signs inside the encrypted message.
+   */
+  async shared(phrase: string, opts: { code?: string; identity: Signer }): Promise<SharedTopic> {
+    const keys = await deriveShared(phrase, opts.code);
+    const { address } = keys;
+    /** Decrypts and verifies in order; drops failures and signatures already in `seen`. */
+    const open = async (rows: Envelope[], seen: Set<string>) => {
+      const out: SharedMessage[] = [];
+      for (const e of rows) {
+        const m = await openMessage(keys, e.payload);
+        if (!m || seen.has(m.signature)) continue;
+        seen.add(m.signature);
+        out.push({ id: e.id, publicKey: m.publicKey, content: m.content, sentAt: new Date(m.sentAt) });
+      }
+      return out;
+    };
+    return {
+      address,
+      send: async content => {
+        const { payload, roomSig } = await sealMessage(keys, opts.identity, content);
+        await this.#call(() => this.conn.reducers.sendShared({ address, payload, roomSig }));
+      },
+      pull: async () => {
+        const rows = await this.#snapshot(sharedSql(address), () => [...this.conn.db.myMessages.iter()].filter(isShared(address)));
+        return open(rows.sort((a, b) => (a.id < b.id ? -1 : 1)).map(toEnvelope), new Set());
+      },
+      watch: (onMessage, onError) => {
+        const seen = new Set<string>();
+        let queue = Promise.resolve(); // decrypt is async; keep delivery in id order
+        const w: Watch = {
+          addr: address, shared: true, onError, cursor: 0n, skipHistory: false,
+          onMessage: e => { queue = queue.then(async () => (await open([e], seen)).forEach(onMessage)).catch(err => onError?.(err)); },
+        };
+        return this.#watch(w);
+      },
+    };
   }
 
   /** Messages you're allowed to read, oldest first. Rejects if the topic doesn't exist; empty if you can't read it. */
@@ -177,6 +253,10 @@ export class Client {
       cursor: typeof opts.from === 'bigint' ? opts.from : 0n, // ids start at 1
       skipHistory: opts.from === 'now',
     };
+    return this.#watch(w);
+  }
+
+  #watch(w: Watch): () => void {
     this.#watches.add(w);
     void this.#subscribeWatch(w);
     return () => { this.#watches.delete(w); w.stop?.(); };
@@ -222,9 +302,18 @@ export class Client {
       w.stop?.();
       w.onError?.(e instanceof Error ? e : new Error(String(e)));
     };
-    let id: bigint;
-    try { id = await this.#topicId(w.addr); } catch (e) { return fail(e); }
-    if (!this.#watches.has(w)) return;
+    let sql: string;
+    let match: (m: MessageRow) => boolean;
+    if (w.shared) {
+      sql = sharedSql(w.addr);
+      match = isShared(w.addr);
+    } else {
+      let id: bigint;
+      try { id = await this.#topicId(w.addr); } catch (e) { return fail(e); }
+      if (!this.#watches.has(w)) return;
+      sql = `SELECT * FROM my_messages WHERE topic_id = ${id}`;
+      match = m => m.topicId === id;
+    }
     const conn = this.conn;
     let live = false;
     let stopped = false;
@@ -233,7 +322,7 @@ export class Client {
       w.cursor = m.id;
       w.onMessage(toEnvelope(m));
     };
-    const onInsert = (_ctx: unknown, m: MessageRow) => { if (live && m.topicId === id) deliver(m); };
+    const onInsert = (_ctx: unknown, m: MessageRow) => { if (live && match(m)) deliver(m); };
     conn.db.myMessages.onInsert(onInsert);
     const after = w.cursor > 0n ? ` AND id > ${w.cursor}` : '';
     const handle = conn.subscriptionBuilder()
@@ -241,13 +330,13 @@ export class Client {
         if (stopped) return handle.unsubscribe();
         // ponytail: from 'now' downloads the topic's history to find its end; add a server-side tail if topics get large.
         // Read the cache, not inserts: rows another subscription already holds fire no insert.
-        const rows = [...conn.db.myMessages.iter()].filter(m => m.topicId === id).sort((a, b) => (a.id < b.id ? -1 : 1));
+        const rows = [...conn.db.myMessages.iter()].filter(match).sort((a, b) => (a.id < b.id ? -1 : 1));
         if (w.skipHistory) w.cursor = rows.at(-1)?.id ?? w.cursor;
         else rows.forEach(deliver);
         live = true;
       })
       .onError(ctx => fail(ctx.event ?? new Error('subscription failed')))
-      .subscribe(`SELECT * FROM my_messages WHERE topic_id = ${id}${after}`);
+      .subscribe(sql + after);
     w.stop = () => {
       stopped = true;
       conn.db.myMessages.removeOnInsert(onInsert);
@@ -310,8 +399,7 @@ class Admin {
     if (!me.length) return [];
     return topics
       .map(t => ({
-        address: t.address, name: t.name, group: t.groupName,
-        createdAt: toDate(t.createdAt), lastMessageAt: toDate(t.lastMessageAt),
+        ...toTopicInfo(t),
         messages: Number(stats.get(t.id)?.messages ?? 0n), bytes: Number(stats.get(t.id)?.bytes ?? 0n),
         read: keys.get(`read ${t.address}`), write: keys.get(`write ${t.address}`),
       }))
@@ -325,6 +413,18 @@ class Admin {
 
   createTopic(address: string): Promise<void> {
     return this.call(() => this.conn.reducers.createTopic({ address }));
+  }
+
+  setLimits(kind: Kind, l: Limits): Promise<void> {
+    return this.call(() => this.conn.reducers.setLimits({ kind, ...l, maxStoredBytes: BigInt(l.maxStoredBytes) }));
+  }
+
+  /** Messages in the current one-minute window and bytes held, per kind; zeros for non-admins. */
+  async usage(): Promise<Record<Kind, { count: number; storedBytes: number }>> {
+    const rows = await this.snapshot('SELECT * FROM admin_usage', () => [...this.conn.db.adminUsage.iter()]);
+    const out = { permissioned: { count: 0, storedBytes: 0 }, shared: { count: 0, storedBytes: 0 } };
+    for (const r of rows) if (r.kind in out) out[r.kind as Kind] = { count: r.count, storedBytes: Number(r.storedBytes) };
+    return out;
   }
 }
 

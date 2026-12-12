@@ -89,6 +89,35 @@ make admin-list
 
 Removal applies to open connections immediately.
 
+## Shared topics
+
+A shared topic is an anonymous room: anyone who knows its phrase (and optional code) can read and post, and
+nobody else can. The client stretches `phrase` + `code` (PBKDF2, 600k iterations) into a room key, whose EVM
+address is the topic address, and an AES key. Each post is encrypted and signed by your chat identity inside,
+and signed by the room key outside; the relay checks only the outer signature, stores the post with sender
+`anonymous` and never sees the plaintext. Shared topics ignore permissions and the permission URL.
+
+```ts
+import { connect, generatePrivateKey, privateKeySigner } from '@pritzlaff/relay-client';
+
+const client = await connect({ uri, db });                    // unproven: the room needs no relay login
+const room = await client.shared('demo room', { code: 'c0de', identity: privateKeySigner(generatePrivateKey()) });
+await room.send('hi');                                         // rejects with the server's text (busy, full, too large)
+const stop = room.watch(m => console.log(m.publicKey, m.content)); // history, then live; verified and deduped
+console.log(await room.pull());                                // [] for an empty or unknown room
+```
+
+Limits apply per kind of topic, and the budget is shared by every topic of that kind. `0` means unlimited
+(for retention: keep forever). Read them with `client.limits()`; admins change them with
+`client.admin.setLimits(kind, limits)` (or the `set_limits` reducer) and see current use with `client.admin.usage()`.
+
+| kind | maxPayload | perMinute | maxStoredBytes | retentionSecs |
+|---|---|---|---|---|
+| permissioned | 65536 | 0 | 0 | 0 |
+| shared | 4096 | 60 | 5242880 (5 MiB) | 3600 |
+
+Expired messages, and shared topics left empty, are removed every 10 s.
+
 ## Run locally
 
 ```sh
