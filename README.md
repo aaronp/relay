@@ -138,7 +138,14 @@ relay send --topic example.foo -m "hello world"
 relay topic list [--group example]
 relay pull --topic example.foo
 relay pull --topic example.foo --watch
+
+# shared rooms: no grants needed; unproven connection, signed with ~/.config/relay/chat-key (created on first use)
+relay room show --room "demo room" --code c0de      # the room's topic address
+relay send --room "demo room" --code c0de -m "hi"
+relay pull --room "demo room" --code c0de --watch   # <time> <sender chat address> <text>
 ```
+
+The phrase and code are on the command line, so they end up in your shell history.
 
 SpacetimeDB refuses procedure HTTP to localhost and private addresses, so a local database can't use a
 permission URL that points at your machine. Use fixed keys (as above) for local development.

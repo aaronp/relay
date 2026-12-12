@@ -74,3 +74,58 @@ test('a missing --key file is an error', async () => {
   expect(r.code).toBe(1);
   expect(r.stderr).toContain(`key file ${missing} not found`);
 });
+
+test('rooms: two chat keys send, pull shows both senders; login key untouched', async () => {
+  const [a, b] = [join(HOME, 'chat-a'), join(HOME, 'chat-b')];
+  const room = ['--room', 'Cli Room', '--code', 'k3y'];
+  const addr = (await ok('room', 'show', ...room)).trim();
+  expect(addr).toMatch(/^0x[0-9a-f]{40}$/);
+  expect((await ok('room', 'show', '--room', ' cli room ', '--code', 'k3y')).trim()).toBe(addr);
+  await ok('send', ...room, '-m', 'from a', '--chat-key', a);
+  await ok('send', ...room, '-m', 'from b', '--chat-key', b);
+  const lines = (await ok('pull', ...room, '--json')).trim().split('\n').map(l => JSON.parse(l));
+  expect(lines.map(l => l.content)).toEqual(['from a', 'from b']);
+  expect(lines[0].publicKey).not.toBe(lines[1].publicKey);
+  const login = (await ok('key', 'show')).trim();
+  expect(lines.map(l => l.publicKey)).not.toContain(login);
+  expect(await ok('pull', '--room', 'cli room', '--code', 'other')).toBe('');
+});
+
+test('rooms: default chat key is created on first use and reused', async () => {
+  await ok('send', '--room', 'cli default', '-m', 'one');
+  await ok('send', '--room', 'cli default', '-m', 'two');
+  const [x, y] = (await ok('pull', '--room', 'cli default')).trim().split('\n').map(l => l.split(' ')[1]);
+  expect(x).toMatch(/^0x[0-9a-f]{40}$/);
+  expect(y).toBe(x);
+});
+
+test('rooms: pull --watch prints a new post', async () => {
+  const p = Bun.spawn(['bun', MAIN, 'pull', '--room', 'cli watch', '--watch'], {
+    env: { ...process.env, HOME, RELAY_SERVER: env.uri, RELAY_DB: env.db, RELAY_NO_UPDATE_CHECK: '1' },
+    stdout: 'pipe', stderr: 'pipe',
+  });
+  try {
+    await Bun.sleep(1500);
+    await ok('send', '--room', 'cli watch', '-m', 'live one');
+    const reader = p.stdout.getReader();
+    let out = '';
+    const deadline = Date.now() + 10_000;
+    while (!out.includes('live one') && Date.now() < deadline) {
+      const { value, done } = await Promise.race([reader.read(), Bun.sleep(500).then(() => ({ value: undefined, done: false }))]);
+      if (done) break;
+      if (value) out += new TextDecoder().decode(value);
+    }
+    expect(out).toContain('live one');
+  } finally {
+    p.kill();
+  }
+});
+
+test('rooms: --room with --topic is rejected; server errors pass through', async () => {
+  const both = await relay('pull', '--room', 'x', '--topic', 'cli.t');
+  expect(both.code).toBe(1);
+  expect(both.stderr).toContain('use --room or --topic, not both');
+  const big = await relay('send', '--room', 'cli big', '-m', 'x'.repeat(5000));
+  expect(big.code).toBe(1);
+  expect(big.stderr).toMatch(/payload too large \(\d+ > 4096 bytes\)/);
+});
