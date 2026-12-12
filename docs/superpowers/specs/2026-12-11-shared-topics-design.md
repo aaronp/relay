@@ -39,10 +39,11 @@ topic.
 
 ## Non-goals
 
-- **Fair sharing between rooms.** Someone can use up the shared budget for everyone, which pauses all rooms
-  for up to a minute. That is accepted for a demo. Add a per-connection limit if it becomes a problem.
+- **Fair sharing between rooms.** Someone can use up the shared budget for everyone. The rate budget pauses all
+  rooms for up to a minute; at the default rate one sender can also fill the storage cap, which blocks rooms
+  until retention frees space. That is accepted for a demo. Add a per-connection limit if it becomes a problem.
 - **Replay protection on the server.** A captured post can be posted again until it expires. Clients drop
-  duplicate inner signatures instead.
+  duplicates (same sender and hash) within each pull or watch instead.
 - **Forward secrecy, membership, kicking, and moderation of shared topics.**
 - **CLI support.** That is part 3.
 - **Deleting permissioned topics.** Their retention defaults to forever.
@@ -147,7 +148,8 @@ ordering. The inner `sentAt` only feeds the hash.
   - `storedBytes` is the payload bytes currently held. Cleanup decrements it.
   - Existing permissioned messages from before the upgrade aren't counted. That is acceptable, because the
     permissioned cap defaults to unlimited.
-- **`cleanup_timer`** is the scheduled table for `cleanup`, running every 60 s.
+- **`cleanup_timer`** is the scheduled table for `cleanup`, running every 10 s (it reads only shared topics' messages via the topic index; the
+  permissioned kind is scanned only when its retention is set).
   - `init` inserts it for fresh databases.
   - Existing databases don't run `init`, so `send`, `send_shared` and `set_limits` also insert it when it is
     missing.
