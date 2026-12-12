@@ -1,13 +1,19 @@
 {
   "name": "@pritzlaff/relay-cli",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
-  "bin": { "relay": "dist/main.js" },
+  "bin": {
+    "relay": "dist/main.js"
+  },
   "files": ["dist"],
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "bun build src/main.ts --target bun --outfile dist/main.js --define RELAY_SHA=\\\"$(git rev-parse --short HEAD)\\\"",
     "prepublishOnly": "bun run build"
   },
-  "devDependencies": { "@pritzlaff/relay-client": "workspace:*" }
+  "devDependencies": {
+    "@pritzlaff/relay-client": "workspace:*"
+  }
 }
