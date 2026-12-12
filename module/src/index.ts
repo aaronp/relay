@@ -15,7 +15,7 @@ import { parseAddress } from './policy';
 import { fillUrl, listAllows, loginText, normalizeAddress, normalizeKeys, parseKeyList, recoverAddress, sharedPostText } from './keys';
 
 const REFRESH_MICROS = 15_000_000n;
-// ponytail: 10 s keeps tests fast; raise it if the cleanup scans get expensive.
+// ponytail: 10 s keeps tests fast; shared cleanup is an index scan, but permissioned retention > 0 full-scans messages each tick.
 const CLEANUP_MICROS = 10_000_000n;
 const WINDOW_MICROS = 60_000_000n;
 const FETCH_TIMEOUT = TimeDuration.fromMillis(5000);
@@ -325,7 +325,7 @@ export const send = spacetimedb.procedure(
     const addr = parseAddress(address);
     if (!addr) return `invalid name "${address}"`;
     const max = ctx.withTx(tx => getLimits(tx.db, 'permissioned').maxPayload);
-    if (payload.length > max) return `payload too large (${payload.length} > ${max} bytes)`;
+    if (max && payload.length > max) return `payload too large (${payload.length} > ${max} bytes)`;
 
     // HTTP can't run inside a transaction: decide, fetch, then commit. Denials are returned, not thrown, so
     // fetched lists (denials included) stay cached. The read list is only fetched once the write is allowed,
@@ -370,7 +370,7 @@ export const sendShared = spacetimedb.reducer(
   (ctx, { address, payload, roomSig }) => {
     if (!isShared(address)) throw new SenderError(`invalid shared topic "${address}"`);
     const max = getLimits(ctx.db, 'shared').maxPayload;
-    if (payload.length > max) throw new SenderError(`payload too large (${payload.length} > ${max} bytes)`);
+    if (max && payload.length > max) throw new SenderError(`payload too large (${payload.length} > ${max} bytes)`);
     let signer = '';
     try {
       signer = recoverAddress(sharedPostText(address, bytesToHex(sha256(Uint8Array.from(payload)))), roomSig);
@@ -394,7 +394,7 @@ export const setLimits = spacetimedb.reducer(
   }
 );
 
-// ponytail: full message scan every tick; add a sentAt index or a per-topic scan if messages get large.
+// ponytail: permissioned retention full-scans messages each tick (off by default); add a sentAt index if that gets large.
 export const cleanup = spacetimedb.reducer({ onSchedule: cleanupTimer }, { timer: cleanupTimer.rowType }, ctx => {
   if (!ctx.sender.isEqual(ctx.databaseIdentity)) return; // only the scheduler, not clients
   const { db } = ctx;
@@ -403,8 +403,11 @@ export const cleanup = spacetimedb.reducer({ onSchedule: cleanupTimer }, { timer
     if (!retentionSecs) continue;
     const cutoff = ctx.timestamp.microsSinceUnixEpoch - BigInt(retentionSecs) * 1_000_000n;
     let freed = 0n;
-    for (const m of [...db.message.iter()]) {
-      if ((m.group === '') !== (kind === 'shared') || m.sentAt.microsSinceUnixEpoch >= cutoff) continue;
+    const rows = kind === 'shared'
+      ? [...db.topic.groupName.filter('')].flatMap(tp => [...db.message.topicId.filter(tp.id)])
+      : [...db.message.iter()].filter(m => m.group !== '');
+    for (const m of rows) {
+      if (m.sentAt.microsSinceUnixEpoch >= cutoff) continue;
       db.message.id.delete(m.id);
       freed += BigInt(m.payload.length);
     }

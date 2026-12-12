@@ -33,6 +33,8 @@ export function AdminPane({ client }: { client: Client }) {
     const v = Object.fromEntries(LIMIT_FIELDS.map(f => {
       const s = limits![k][f].trim();
       const n = s === '' ? NaN : Number(s);
+      const max = f === 'maxStoredBytes' ? Number.MAX_SAFE_INTEGER : 4294967295;
+      if (n > max) throw new Error(`${f} must be at most ${max}`);
       if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${f} must be an integer of 0 or more`);
       return [f, n];
     })) as Limits;

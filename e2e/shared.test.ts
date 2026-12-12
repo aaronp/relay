@@ -42,6 +42,15 @@ test('payload over 4096 bytes is rejected', async () => {
     .rejects.toThrow(/payload too large \(\d+ > 4096 bytes\)/);
 });
 
+test('maxPayload 0 means unlimited', async () => {
+  limits(env, 0, 60, 5242880, 3600);
+  try {
+    await post(await env.anon(), B, 'x'.repeat(5000));
+  } finally {
+    defaults();
+  }
+});
+
 test('rate budget is shared across rooms', async () => {
   const own = await setup(); // fresh window: earlier posts in this file would count against it
   try {

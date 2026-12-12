@@ -32,6 +32,12 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
       c = conn;
       current.current = conn;
       setClient(conn);
+      conn.closed.then(() => {
+        if (cancelled) return;
+        current.current = null;
+        setClient(null);
+        join.setError('connection lost — reload');
+      });
       conn.limits().then(l => !cancelled && setLimits(l.shared), () => {});
     });
     return () => { cancelled = true; current.current = null; c?.close(); setClient(null); };
@@ -108,7 +114,7 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
             <input className="grow" value={text} onChange={e => setText(e.target.value)} placeholder="message" aria-label="Message" />
             <button type="submit" disabled={send.busy || !text}>Send</button>
           </form>
-          <div className="meta">{limits && `max ${formatBytes(limits.maxPayload)}`}</div>
+          <div className="meta">{limits && (limits.maxPayload ? `max ${formatBytes(limits.maxPayload)}` : 'no size limit')}</div>
           <Status a={send} />
           {qr && <img className="qr" src={qr} alt="QR code of the room link" />}
           <div className="row">

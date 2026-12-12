@@ -64,6 +64,7 @@ const DEFAULT_LIMITS: Record<Kind, Limits> = {
   shared: { maxPayload: 4096, perMinute: 60, maxStoredBytes: 5242880, retentionSecs: 3600 },
 };
 
+/** sentAt is the server's receive time; the sender's own clock only feeds the signed hash. */
 export type SharedMessage = { id: bigint; publicKey: string; content: string; sentAt: Date };
 export type SharedTopic = {
   address: string;
@@ -192,14 +193,14 @@ export class Client {
   async shared(phrase: string, opts: { code?: string; identity: Signer }): Promise<SharedTopic> {
     const keys = await deriveShared(phrase, opts.code);
     const { address } = keys;
-    /** Decrypts and verifies in order; drops failures and signatures already in `seen`. */
+    /** Decrypts and verifies in order; drops failures and (signer, hash) pairs already in `seen`. Signatures are malleable, so not keyed on them. */
     const open = async (rows: Envelope[], seen: Set<string>) => {
       const out: SharedMessage[] = [];
       for (const e of rows) {
         const m = await openMessage(keys, e.payload);
-        if (!m || seen.has(m.signature)) continue;
-        seen.add(m.signature);
-        out.push({ id: e.id, publicKey: m.publicKey, content: m.content, sentAt: new Date(m.sentAt) });
+        if (!m || seen.has(`${m.publicKey}:${m.hash}`)) continue;
+        seen.add(`${m.publicKey}:${m.hash}`);
+        out.push({ id: e.id, publicKey: m.publicKey, content: m.content, sentAt: e.sentAt });
       }
       return out;
     };
@@ -215,12 +216,17 @@ export class Client {
       },
       watch: (onMessage, onError) => {
         const seen = new Set<string>();
+        let stopped = false;
         let queue = Promise.resolve(); // decrypt is async; keep delivery in id order
         const w: Watch = {
           addr: address, shared: true, onError, cursor: 0n, skipHistory: false,
-          onMessage: e => { queue = queue.then(async () => (await open([e], seen)).forEach(onMessage)).catch(err => onError?.(err)); },
+          onMessage: e => {
+            queue = queue.then(async () => (await open([e], seen)).forEach(m => { if (!stopped) onMessage(m); }))
+              .catch(err => { if (!stopped) onError?.(err); });
+          },
         };
-        return this.#watch(w);
+        const unsubscribe = this.#watch(w);
+        return () => { stopped = true; unsubscribe(); };
       },
     };
   }
@@ -419,7 +425,7 @@ class Admin {
     return this.call(() => this.conn.reducers.setLimits({ kind, ...l, maxStoredBytes: BigInt(l.maxStoredBytes) }));
   }
 
-  /** Messages in the current one-minute window and bytes held, per kind; zeros for non-admins. */
+  /** Bytes held, and the message count of the last one-minute window that saw a post (stale until the next post), per kind; zeros for non-admins. */
   async usage(): Promise<Record<Kind, { count: number; storedBytes: number }>> {
     const rows = await this.snapshot('SELECT * FROM admin_usage', () => [...this.conn.db.adminUsage.iter()]);
     const out = { permissioned: { count: 0, storedBytes: 0 }, shared: { count: 0, storedBytes: 0 } };

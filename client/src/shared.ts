@@ -50,8 +50,10 @@ export async function openMessage(keys: SharedKeys, payload: Uint8Array): Promis
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: payload.slice(0, 12) }, await aes(keys, 'decrypt'), payload.slice(12));
     const m = JSON.parse(new TextDecoder().decode(plain)) as Inner;
-    if (m.v !== 1 || m.hash !== hashOf(keys.address, m.sentAt, m.content)) return null;
-    return recoverAddress(m.hash, m.signature) === m.publicKey.toLowerCase() ? m : null;
+    if (m?.v !== 1 || typeof m.content !== 'string' || !Number.isFinite(m.sentAt) || typeof m.publicKey !== 'string'
+      || typeof m.signature !== 'string' || typeof m.hash !== 'string' || m.hash !== hashOf(keys.address, m.sentAt, m.content)) return null;
+    const signer = recoverAddress(m.hash, m.signature);
+    return signer === m.publicKey.toLowerCase() ? { ...m, publicKey: signer } : null;
   } catch {
     return null;
   }

@@ -64,3 +64,18 @@ test('tampering returns null', async () => {
   expect(await openMessage(k, await encrypt(k, 'not json'))).toBeNull();
   expect(await openMessage(k, new Uint8Array(3))).toBeNull();
 });
+
+test('wrong types and mismatched publicKey return null; publicKey is the recovered address', async () => {
+  const k = await deriveShared('types');
+  const who = privateKeySigner(generatePrivateKey());
+  const content = { a: 1 }; // hashes fine via JSON.stringify, but is not a string
+  const hash = sha(JSON.stringify([k.address, 1, content]));
+  const objMsg = { v: 1, publicKey: who.address, sentAt: 1, content, hash, signature: await who.signMessage(hash) };
+  expect(await openMessage(k, await encrypt(k, JSON.stringify(objMsg)))).toBeNull();
+  const good = await signed(k.address, 'hi');
+  expect(await openMessage(k, await encrypt(k, JSON.stringify({ ...good, publicKey: privateKeySigner(generatePrivateKey()).address })))).toBeNull();
+  expect(await openMessage(k, await encrypt(k, JSON.stringify({ ...good, sentAt: '1' })))).toBeNull();
+  expect(await openMessage(k, await encrypt(k, 'null'))).toBeNull();
+  const upper = await openMessage(k, await encrypt(k, JSON.stringify({ ...good, publicKey: good.publicKey.toUpperCase().replace('0X', '0x') })));
+  expect(upper?.publicKey).toBe(good.publicKey.toLowerCase());
+});
