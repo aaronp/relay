@@ -61,7 +61,7 @@ export function parseRoomLink(hash: string): RoomLink | null {
   const p = new URLSearchParams(hash.replace(/^#/, ''));
   const phrase = p.get('room');
   if (!phrase) return null;
-  return { phrase, code: p.get('code') ?? '', server: p.get('server') ?? DEFAULTS.server, db: p.get('db') ?? DEFAULTS.db };
+  return { phrase, code: p.get('code') ?? '', server: p.get('server') || DEFAULTS.server, db: p.get('db') || DEFAULTS.db };
 }
 
 const rand = (chars: string, n: number) =>

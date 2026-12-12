@@ -15,6 +15,7 @@ export function App() {
 
 function FullApp() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [applied, setApplied] = useState(settings); // server/db of the last (re)connect, not the half-typed fields
   const [client, setClient] = useState<Client | null>(null);
   const [connection, setConnection] = useState<'connected' | 'connecting' | 'disconnected'>('disconnected');
   const [notice, setNotice] = useState<string>();
@@ -28,6 +29,7 @@ function FullApp() {
     let cancelled = false;
     let c: Client | undefined;
     setConnection('connecting');
+    setApplied(settings);
     // signer built inside the chain so a bad stored key becomes a `connect failed:` notice
     Promise.resolve().then(() => connect({ uri: settings.server, db: settings.db, signer: privateKeySigner(loadKey()) })).then(conn => {
       if (cancelled) return conn.close();
@@ -75,7 +77,7 @@ function FullApp() {
       />
       {/* key: per-topic state (messages, late Pull results, statuses) never leaks into another topic */}
       <TopicPane key={selected?.address} client={client} topic={selected} />
-      <RoomsPane server={settings.server} db={settings.db} />
+      <RoomsPane server={applied.server} db={applied.db} />
       {client && isAdmin && <AdminPane client={client} />}
     </main>
   );

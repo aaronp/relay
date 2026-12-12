@@ -18,6 +18,7 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
   const join = useAction();
   const send = useAction();
   const copy = useAction();
+  const current = useRef<Client | null>(null); // the live client; a join for any other one is stale
   const end = useRef<HTMLLIElement>(null);
 
   // Own unproven connection, independent of the main one.
@@ -29,10 +30,11 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
       const conn = await connect({ uri: server, db });
       if (cancelled) return conn.close();
       c = conn;
+      current.current = conn;
       setClient(conn);
       conn.limits().then(l => !cancelled && setLimits(l.shared), () => {});
     });
-    return () => { cancelled = true; c?.close(); setClient(null); };
+    return () => { cancelled = true; current.current = null; c?.close(); setClient(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, db]);
 
@@ -58,6 +60,7 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
     const key = loadChatKey();
     const identity = privateKeySigner(key);
     const topic = await client.shared(p.trim(), { code: c.trim(), identity });
+    if (current.current !== client) return;
     setRoom({ topic, phrase: p.trim(), code: c.trim(), me: identity.address });
   });
   // Focused link: join once connected.
