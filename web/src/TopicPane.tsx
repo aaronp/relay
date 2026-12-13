@@ -65,7 +65,7 @@ export function TopicPane({ client, topic }: Props) {
           <li key={String(m.id)}>
             <span className="time">{m.sentAt.toLocaleTimeString()}</span>
             <span className="sender" title={m.publicKey}>{shortAddr(m.publicKey)}</span>
-            <span className={m.signed ? 'badge yes' : 'badge'}>{m.signed ? 'signed' : 'unsigned'}</span>
+            <span className={m.signed ? 'badge yes' : 'badge no'}>{m.signed ? 'signed' : 'unsigned'}</span>
             {m.contentType && <span className="meta"> {m.contentType}</span>}
             <span className="text">{shared ? <em className="muted">encrypted</em> : displayBody(m)}</span>
             <div className="meta">#{String(m.id)} · digest {m.digest.slice(0, 12)}… · {m.bytes.length} bytes</div>

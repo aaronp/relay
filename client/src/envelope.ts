@@ -7,8 +7,11 @@ export type Opened = { publicKey: string; sentAt: number; contentType?: string; 
 const MAGIC = [0x00, 0x72, 0x6c, 0x79]; // "\0rly"
 const enc = new TextEncoder();
 
-/** contentType is joined into the digest with \n, so it must not carry control chars (or the body/type boundary could move). */
-const validType = (t: unknown) => t === undefined || (typeof t === 'string' && t !== '' && !/[\u0000-\u001f\u007f]/.test(t));
+/** contentType is joined into the digest with \n, so no control chars (the body/type boundary could move) and no lone surrogates (they encode as U+FFFD). */
+const validType = (t: unknown) => t === undefined || (typeof t === 'string' && t !== '' && !/[\u0000-\u001f\u007f]|\p{Cs}/u.test(t));
+
+/** The text a sender signs: labelled like the login and room texts so a wallet user can tell what it is. */
+const signedText = (digest: string) => `relay envelope v1\ndigest: ${digest}`;
 
 export const isFrame = (bytes: Uint8Array): boolean => MAGIC.every((b, i) => bytes[i] === b);
 
@@ -21,7 +24,7 @@ export async function sealEnvelope(topic: string, signer: Signer, body: Uint8Arr
   if (!validType(contentType)) throw new Error('invalid contentType');
   if (!Number.isSafeInteger(sentAt)) throw new Error('invalid sentAt');
   const digest = envelopeDigest(topic, sentAt, contentType, body);
-  const header = enc.encode(JSON.stringify({ publicKey: signer.address.toLowerCase(), sentAt, contentType, digest, signature: await signer.signMessage(digest) }));
+  const header = enc.encode(JSON.stringify({ publicKey: signer.address.toLowerCase(), sentAt, contentType, digest, signature: await signer.signMessage(signedText(digest)) }));
   if (header.length > 0xffff) throw new Error('envelope header too large');
   return new Uint8Array([...MAGIC, 1, header.length >> 8, header.length & 0xff, ...header, ...body]);
 }
@@ -38,7 +41,7 @@ export function openEnvelope(topic: string, frame: Uint8Array): Opened | null {
       || !validType(contentType)) return null;
     const body = frame.slice(end);
     if (digest !== envelopeDigest(topic, sentAt, contentType, body)) return null;
-    const signer = recoverAddress(digest, signature);
+    const signer = recoverAddress(signedText(digest), signature);
     return signer === publicKey.toLowerCase() ? { publicKey: signer, sentAt, contentType, digest, signature, body } : null;
   } catch {
     return null;

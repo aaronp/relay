@@ -143,4 +143,9 @@ test('--file with --type round-trips; binary prints as base64; room --file', asy
   const r = JSON.parse((await ok('pull', '--room', 'cli bin', '--json')).trim());
   expect(r.contentType).toBe('application/x-bin');
   expect(r.bytes).toBe('AP8Q');
+  const t = await relay('send', '--topic', 'cli.t', '-m', 'x', '--type', 'text/html');
+  expect(t.code).toBe(1);
+  expect(t.stderr).toContain('--type needs --file');
+  await ok('send', '--topic', 'cli.t', '--file', f, '--type', 'Text/Plain');
+  expect((await ok('pull', '--topic', 'cli.t')).trim().split('\n').at(-1)).not.toContain('base64:');
 });

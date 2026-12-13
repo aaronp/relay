@@ -1,19 +1,10 @@
-import { displayText, messageText, type Message } from '@pritzlaff/relay-client';
-
-/** UTF-8 text (control chars escaped), or hex:… when the bytes aren't valid UTF-8. */
-export function displayPayload(b: Uint8Array): string {
-  try {
-    return displayText(new TextDecoder('utf-8', { fatal: true }).decode(b));
-  } catch {
-    return `hex:${Array.from(b, x => x.toString(16).padStart(2, '0')).join('')}`;
-  }
-}
+import { messageText, type Message } from '@pritzlaff/relay-client';
 
 /** The CLI's rule: text for text/* or JSON types, or untyped valid UTF-8; otherwise `<type>, n bytes`. */
 export function displayBody(m: Pick<Message, 'bytes' | 'contentType'>): string {
-  const ct = m.contentType;
+  const ct = m.contentType?.toLowerCase();
   const isText = ct ? ct.startsWith('text/') || ct.includes('json') : utf8(m.bytes);
-  return isText ? messageText(m as Message) : `${ct ?? 'unknown type'}, ${m.bytes.length} bytes`;
+  return isText ? messageText(m as Message) : `${m.contentType ?? 'unknown type'}, ${m.bytes.length} bytes`;
 }
 const utf8 = (b: Uint8Array) => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
 

@@ -2,14 +2,14 @@ import { expect, test } from 'bun:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { envelopeDigest, isFrame, openEnvelope, sealEnvelope } from './envelope';
-import { privateKeySigner } from './signer';
+import { privateKeySigner, recoverAddress } from './signer';
 
 const enc = new TextEncoder();
 const utf8 = (s: string) => enc.encode(s);
 const signer = privateKeySigner('0x' + '11'.repeat(32));
 const sentAt = 1700000000000;
 // pinned: never change
-const PINNED = '00726c7901015a7b227075626c69634b6579223a22307831396537653337366537633231336237653765376534366363373061356464303836646166663261222c2273656e744174223a313730303030303030303030302c22636f6e74656e7454797065223a22746578742f706c61696e3b20636861727365743d7574662d38222c22646967657374223a2230303061386263323164646533656263613761656539656532636430313432323063383539613130333866653038386437343766353930656539333661646437222c227369676e6174757265223a22307831363239663937366331613863633236333632383666656263343534323463336631396366656539363939643936663534383565666137626532383265666466366133623435306266326533663631303338633538353666663630353332313037366230396630613639376638323634353938653633326365343137623032363162227d6869';
+const PINNED = '00726c7901015a7b227075626c69634b6579223a22307831396537653337366537633231336237653765376534366363373061356464303836646166663261222c2273656e744174223a313730303030303030303030302c22636f6e74656e7454797065223a22746578742f706c61696e3b20636861727365743d7574662d38222c22646967657374223a2230303061386263323164646533656263613761656539656532636430313432323063383539613130333866653038386437343766353930656539333661646437222c227369676e6174757265223a22307865326666623030623533353230613565613964666663376561346437313838303864363061333964373134393530643361313465363366656464363931306365323635386236316666656536356162356266356431616434373331323562333431386666616530613364303038626433313437356466333266343735633832383163227d6869';
 
 // Rebuilds a frame with an edited header, keeping the body.
 function rebuild(frame: Uint8Array, edit: (h: Record<string, unknown>) => unknown, version = 1): Uint8Array {
@@ -38,6 +38,11 @@ test('round trip', async () => {
 test('pinned vector', async () => {
   const frame = await sealEnvelope('g.t', signer, utf8('hi'), { contentType: 'text/plain; charset=utf-8', sentAt });
   expect(bytesToHex(frame)).toBe(PINNED);
+});
+
+test('the signature covers the labelled digest text', async () => {
+  const opened = openEnvelope('g.t', await sealEnvelope('g.t', signer, utf8('hi'), { sentAt }))!;
+  expect(recoverAddress(`relay envelope v1\ndigest: ${opened.digest}`, opened.signature)).toBe(signer.address.toLowerCase());
 });
 
 test('the digest matches the spec formula', () => {
@@ -88,8 +93,15 @@ test('contentType cannot absorb the body (reframe attack)', async () => {
 });
 
 test('empty or control-char contentType and unsafe sentAt do not open', async () => {
+  // Sealed with no contentType, so '' still matches the digest: only the empty-type rule rejects it.
+  const untyped = await sealEnvelope('g.t', signer, utf8('hello'), { sentAt });
+  expect(openEnvelope('g.t', untyped)).not.toBeNull();
+  expect(openEnvelope('g.t', rebuild(untyped, h => ({ ...h, contentType: '' })))).toBeNull();
+  // A lone surrogate encodes to U+FFFD, so it would match a frame sealed with U+FFFD: rejected.
+  const fffd = await sealEnvelope('g.t', signer, utf8('hello'), { contentType: '\ufffd', sentAt });
+  expect(openEnvelope('g.t', fffd)).not.toBeNull();
+  expect(openEnvelope('g.t', rebuild(fffd, h => ({ ...h, contentType: '\ud800' })))).toBeNull();
   const frame = await sealEnvelope('g.t', signer, utf8('hello'), { contentType: 'text/plain', sentAt });
-  expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, contentType: '' })))).toBeNull();
   expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, contentType: 'text/\tplain' })))).toBeNull();
   expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, sentAt: 1e21 })))).toBeNull();
 });

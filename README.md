@@ -135,9 +135,11 @@ message without trusting the server. Rooms encrypt the frame; permissioned topic
 - `publicKey` is the sender's lowercase `0x` address. `sentAt` is the sender's clock in integer milliseconds and
   must be a safe integer (`Number.isSafeInteger`). `contentType` is optional (absent means unknown, treated as
   `application/octet-stream`); when present it must be non-empty with no control characters (U+0000 to U+001F,
-  U+007F). `digest` is lowercase hex; `signature` is the EIP-191 `personal_sign` of the text `digest`.
+  U+007F) or lone surrogates. `digest` is lowercase hex; `signature` is the EIP-191 `personal_sign` of the text
+  `relay envelope v1\ndigest: <digest>`. Duplicate header keys: the last one wins (as `JSON.parse` does).
 - The digest binds the frame to one topic (`group.topic`, or the room's `0x` address), so it can't be replayed
-  onto another:
+  onto another. It is bound to the topic name, not to a relay; room (`0x…`) and `group.topic` addresses never
+  overlap:
 
   ```
   digest = sha256hex( utf8("relay envelope v1\n" + topic + "\n" + sentAt + "\n" + (contentType ?? "") + "\n") ‖ body )
@@ -301,11 +303,20 @@ relay key new
 relay key show
 
 relay topic list [--group demo] [--json]
-relay send --topic demo.news -m "hello"          # or --file <path>
+relay send --topic demo.news -m "hello"
+relay send --topic demo.news --file photo.png --type image/png  # raw bytes; --type defaults to application/octet-stream
 relay pull --topic demo.news            # read what's there, then exit
 relay pull --topic demo.news --watch    # keep streaming new messages (Ctrl-C to stop)
 relay pull --topic demo.news --after 42 # only messages after id 42 (--json shows ids); also works with --watch
 ```
+
+`-m` sends text (`text/plain; charset=utf-8`); `--file` sends the file's bytes typed by `--type` (default
+`application/octet-stream`), and `--type` without `--file` is an error. Rooms take `--file` too. Without a login key
+(unsigned) a topic send is the raw bytes, so `--type` is dropped.
+
+`pull` prints `<time> <publicKey> [(unsigned)] <text | base64:…>`: text when the content type (case-insensitive)
+is `text/*` or contains `json`, or, when there is no type, when the bytes are valid UTF-8; otherwise `base64:`.
+`--json` prints every field, with the bytes as base64.
 
 Options: `--key <file>` / `RELAY_KEY_FILE` (default `~/.config/relay/key`), `--server`, `--db`. Without the
 default key file the CLI says so on stderr and connects unproven, which works only where a permission list

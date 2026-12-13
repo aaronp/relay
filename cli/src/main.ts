@@ -108,7 +108,7 @@ function printMessage(m: Message, json?: boolean) {
     console.log(JSON.stringify({ ...m, id: String(m.id), sentAt: m.sentAt.toISOString(), signedAt: m.signedAt?.toISOString(), bytes: b64 }));
     return;
   }
-  const ct = m.contentType;
+  const ct = m.contentType?.toLowerCase();
   const text = (ct ? ct.startsWith('text/') || ct.includes('json') : isUtf8(m.bytes)) ? messageText(m) : `base64:${b64}`;
   console.log(`${m.sentAt.toISOString()} ${m.publicKey}${m.signed ? '' : ' (unsigned)'} ${text}`);
 }
@@ -117,7 +117,10 @@ const isUtf8 = (b: Uint8Array) => { try { new TextDecoder('utf-8', { fatal: true
 
 /** -m is always text; --file is raw bytes typed by --type (default application/octet-stream). */
 async function body(): Promise<[string | Uint8Array, { contentType?: string }]> {
-  if (!o.file) return [need(o.message, 'message (-m)'), {}];
+  if (!o.file) {
+    if (o.type) throw new Error('--type needs --file');
+    return [need(o.message, 'message (-m)'), {}];
+  }
   return [new Uint8Array(await Bun.file(o.file).arrayBuffer()), { contentType: o.type ?? 'application/octet-stream' }];
 }
 
