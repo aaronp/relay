@@ -106,7 +106,7 @@ version:
 bump-major bump-minor bump-patch:
 	@for pkg in client cli; do ( cd $$pkg && bun pm version $(@:bump-%=%) --no-git-tag-version ); done
 
-## Publish the client, then the CLI, to npm (needs NPM_TOKEN; .npmrc maps it to the registry). Skips any version
+## Publish the client, then the CLI, to npm (needs `npm login` once, as for any npm package). Skips any version
 ## that's already out; bump a package.json to release it. Then tags the commit v<version> (push the tag yourself).
 publish:
 	@git diff --quiet HEAD || { echo "commit first: the release is built from, and tagged at, HEAD"; exit 1; }
@@ -116,7 +116,6 @@ publish:
 		if npm view "$$spec" version 2>/dev/null | grep -q .; then \
 			echo "$$spec is already published"; \
 		else \
-			: "$${NPM_TOKEN:?set NPM_TOKEN to an npm access token to publish $$spec}"; \
 			bun publish; \
 		fi \
 	); done

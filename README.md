@@ -270,12 +270,12 @@ Before the first CI deploy, set up the GitHub repo:
 
 ## Release to npm
 
-Releases run from your machine. The client and CLI share a version.
+Releases run from your machine. The client and CLI share a version. Log in to npm once (`npm login`, as an account that can publish to
+`@pritzlaff`); `bun publish` uses that login from `~/.npmrc`.
 
 ```sh
 make bump-patch      # or bump-minor, bump-major
 git commit -am "release x.y.z"
-export NPM_TOKEN=... # a granular npm access token with write access to the @pritzlaff scope
 make publish         # skips any version that's already on npm, then tags HEAD vx.y.z
 git push origin vx.y.z
 ```
