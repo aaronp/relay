@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup } from './harness';
@@ -48,7 +48,7 @@ test('send/pull with the CLI key after the publisher grants it', async () => {
   await ok('send', '--topic', 'cli.t', '-m', 'second');
   expect(await ok('pull', '--topic', 'cli.t')).toContain('hello world');
   const json = JSON.parse((await ok('pull', '--topic', 'cli.t', '--json')).trim().split('\n')[0]);
-  expect(atob(json.payload)).toBe('hello world');
+  expect(atob(json.bytes)).toBe('hello world');
   const after = await ok('pull', '--topic', 'cli.t', '--after', json.id);
   expect(after).toContain('second');
   expect(after).not.toContain('hello world');
@@ -84,7 +84,7 @@ test('rooms: two chat keys send, pull shows both senders; login key untouched', 
   await ok('send', ...room, '-m', 'from a', '--chat-key', a);
   await ok('send', ...room, '-m', 'from b', '--chat-key', b);
   const lines = (await ok('pull', ...room, '--json')).trim().split('\n').map(l => JSON.parse(l));
-  expect(lines.map(l => l.content)).toEqual(['from a', 'from b']);
+  expect(lines.map(l => atob(l.bytes))).toEqual(['from a', 'from b']);
   expect(lines[0].publicKey).not.toBe(lines[1].publicKey);
   const login = (await ok('key', 'show')).trim();
   expect(lines.map(l => l.publicKey)).not.toContain(login);
@@ -128,4 +128,19 @@ test('rooms: --room with --topic is rejected; server errors pass through', async
   const big = await relay('send', '--room', 'cli big', '-m', 'x'.repeat(5000));
   expect(big.code).toBe(1);
   expect(big.stderr).toMatch(/payload too large \(\d+ > 4096 bytes\)/);
+});
+
+test('--file with --type round-trips; binary prints as base64; room --file', async () => {
+  const f = join(HOME, 'bin');
+  writeFileSync(f, new Uint8Array([0x00, 0xff, 0x10]));
+  await ok('send', '--topic', 'cli.t', '--file', f, '--type', 'application/x-bin');
+  const last = JSON.parse((await ok('pull', '--topic', 'cli.t', '--json')).trim().split('\n').at(-1)!);
+  expect(last.contentType).toBe('application/x-bin');
+  expect(last.signed).toBe(true);
+  expect([...Buffer.from(last.bytes, 'base64')]).toEqual([0, 255, 16]);
+  expect((await ok('pull', '--topic', 'cli.t')).trim().endsWith('base64:AP8Q')).toBe(true);
+  await ok('send', '--room', 'cli bin', '--file', f, '--type', 'application/x-bin');
+  const r = JSON.parse((await ok('pull', '--room', 'cli bin', '--json')).trim());
+  expect(r.contentType).toBe('application/x-bin');
+  expect(r.bytes).toBe('AP8Q');
 });
