@@ -1,6 +1,8 @@
 import { DbConnection } from './bindings';
+import { isFrame, openEnvelope, sealEnvelope, type Opened } from './envelope';
 import { deriveShared, openMessage, sealMessage } from './shared';
 import { loginText, type Signer } from './signer';
+import { displayText } from './text';
 
 export { displayText } from './text';
 export { envelopeDigest, isFrame, openEnvelope, sealEnvelope, type Opened } from './envelope';
@@ -25,15 +27,36 @@ export type TopicInfo = {
   shared: boolean;
 };
 
-export type Envelope = {
+export type Message = {
   id: bigint;
-  group: string;
+  /** The full topic address: group.topic, or a room's 0x address. */
   topic: string;
+  /** '' for rooms. */
+  group: string;
+  /** The server's receive time. */
   sentAt: Date;
+  /** The server's recorded sender ('anonymous' in rooms and for unproven writers). */
   sender: string;
+  /** True when the bytes came in a verified envelope. */
+  signed: boolean;
+  /** The verified signer; for unsigned messages, = sender. */
+  publicKey: string;
+  /** The envelope digest; for unsigned messages, the server's sha256 of the payload. */
   digest: string;
-  payload: Uint8Array;
+  signature?: string;
+  /** The sender's signed clock. */
+  signedAt?: Date;
+  contentType?: string;
+  /** The body (signed) or the whole payload (unsigned). */
+  bytes: Uint8Array;
 };
+
+/** The bytes as UTF-8 (invalid sequences replaced), control chars escaped: for display. */
+export const messageText = (m: Message) => displayText(new TextDecoder().decode(m.bytes));
+
+const TEXT = 'text/plain; charset=utf-8';
+const toBytes = (body: Uint8Array | string, contentType?: string) =>
+  typeof body === 'string' ? { bytes: new TextEncoder().encode(body), contentType: contentType ?? TEXT } : { bytes: body, contentType };
 
 type MessageRow = {
   id: bigint; topicId: bigint; group: string; topic: string;
@@ -65,22 +88,20 @@ const DEFAULT_LIMITS: Record<Kind, Limits> = {
   shared: { maxPayload: 4096, perMinute: 60, maxStoredBytes: 5242880, retentionSecs: 3600 },
 };
 
-/** sentAt is the server's receive time; the sender's own clock only feeds the signed digest. */
-export type SharedMessage = { id: bigint; publicKey: string; content: string; sentAt: Date };
 export type SharedTopic = {
   address: string;
-  /** Rejects with the server's text. */
-  send(content: string): Promise<void>;
+  /** Signed with the room identity; a string defaults to text/plain. Rejects with the server's text. */
+  send(body: Uint8Array | string, opts?: { contentType?: string }): Promise<void>;
   /** Verified messages only, oldest first; [] for an empty or unknown room. */
-  pull(): Promise<SharedMessage[]>;
+  pull(): Promise<Message[]>;
   /** History, then each new verified message. Returns an unsubscribe function. */
-  watch(onMessage: (m: SharedMessage) => void, onError?: (e: Error) => void): () => void;
+  watch(onMessage: (m: Message) => void, onError?: (e: Error) => void): () => void;
 };
 
 type Watch = {
   addr: string;
   /** Follow the shared room by topic string (survives the topic row being deleted and re-created) instead of by topic id. */
-  shared?: boolean; onMessage: (e: Envelope) => void; onError?: (err: Error) => void;
+  shared?: boolean; onMessage: (m: MessageRow) => void; onError?: (err: Error) => void;
   /** Highest message id handled; anything at or below it is skipped. */
   cursor: bigint;
   /** from: 'now': start after what the topic already holds when the subscription applies. */
@@ -97,10 +118,23 @@ const toTopicInfo = (t: { address: string; name: string; groupName: string; crea
 });
 const sharedSql = (addr: string) => `SELECT * FROM my_messages WHERE topic = ${sqlString(addr)}`;
 const isShared = (addr: string) => (m: MessageRow) => m.group === '' && m.topic === addr;
-const toEnvelope = (m: MessageRow): Envelope => ({
-  id: m.id, group: m.group, topic: m.topic, sentAt: toDate(m.sentAt),
-  sender: m.sender, digest: m.digest, payload: Uint8Array.from(m.payload),
-});
+/**
+ * A row as a Message, or undefined to drop it. Permissioned: a frame must open and be signed by the stored sender
+ * (else it may be someone else's post reposted); anything else is returned unsigned. Rooms pass `room`, the
+ * decrypted and opened frame (null when unreadable): only signed bodies are kept.
+ */
+function toMessage(m: MessageRow, room?: Opened | null): Message | undefined {
+  const topic = m.group ? `${m.group}.${m.topic}` : m.topic;
+  const base = { id: m.id, topic, group: m.group, sentAt: toDate(m.sentAt), sender: m.sender };
+  const payload = Uint8Array.from(m.payload);
+  const o = room !== undefined ? room : isFrame(payload) ? openEnvelope(topic, payload) : undefined;
+  if (o === undefined) return { ...base, signed: false, publicKey: m.sender, digest: m.digest, bytes: payload };
+  if (!o || (room === undefined && o.publicKey !== m.sender)) return undefined;
+  return {
+    ...base, signed: true, publicKey: o.publicKey, digest: o.digest, signature: o.signature,
+    signedAt: new Date(o.sentAt), contentType: o.contentType, bytes: o.body,
+  };
+}
 
 /** Opens a connection; rejects with the server's reason. */
 function open(opts: ConnectOptions, onLost: () => void): Promise<DbConnection> {
@@ -129,6 +163,8 @@ export class Client {
   readonly closed = new Promise<'closed'>(r => (this.#settle = r));
   /** The proven address, once connect's prove succeeded. */
   address?: string;
+  /** Frames every send; unset = raw, unsigned sends. */
+  #signer?: Signer;
 
   /** Relay management; every call except isAdmin() and topics() rejects 'admin only' for non-admins. */
   readonly admin: Admin;
@@ -159,12 +195,18 @@ export class Client {
         throw e;
       }
       client.address = opts.signer.address.toLowerCase();
+      client.#signer = opts.signer;
     }
     return client;
   }
 
-  /** Rejects with the server's text when the write is refused. */
-  async send(addr: string, payload: Uint8Array): Promise<void> {
+  /**
+   * With a signer, sends the body in a signed envelope (a string defaults to text/plain); without one, the raw bytes.
+   * Rejects with the server's text when the write is refused.
+   */
+  async send(addr: string, body: Uint8Array | string, opts: { contentType?: string } = {}): Promise<void> {
+    const { bytes, contentType } = toBytes(body, opts.contentType);
+    const payload = this.#signer ? await sealEnvelope(addr, this.#signer, bytes, { contentType }) : bytes;
     const err = await this.#call(() => this.conn.procedures.send({ address: addr, payload }));
     if (err !== undefined && err !== null) throw new Error(err);
   }
@@ -195,26 +237,26 @@ export class Client {
     const keys = await deriveShared(phrase, opts.code);
     const { address } = keys;
     /** Decrypts and verifies in order; drops failures and (signer, digest) pairs already in `seen`. Signatures are malleable, so not keyed on them. */
-    const open = async (rows: Envelope[], seen: Set<string>) => {
-      const out: SharedMessage[] = [];
-      for (const e of rows) {
-        const m = await openMessage(keys, e.payload);
-        // TODO(task 2): temporary adapter from Opened to the old SharedMessage.
+    const open = async (rows: MessageRow[], seen: Set<string>) => {
+      const out: Message[] = [];
+      for (const r of rows) {
+        const m = toMessage(r, await openMessage(keys, r.payload));
         if (!m || seen.has(`${m.publicKey}:${m.digest}`)) continue;
         seen.add(`${m.publicKey}:${m.digest}`);
-        out.push({ id: e.id, publicKey: m.publicKey, content: new TextDecoder().decode(m.body), sentAt: e.sentAt });
+        out.push(m);
       }
       return out;
     };
     return {
       address,
-      send: async content => {
-        const { payload, roomSig } = await sealMessage(keys, opts.identity, new TextEncoder().encode(content), { contentType: 'text/plain; charset=utf-8' });
+      send: async (body, sendOpts = {}) => {
+        const { bytes, contentType } = toBytes(body, sendOpts.contentType);
+        const { payload, roomSig } = await sealMessage(keys, opts.identity, bytes, { contentType });
         await this.#call(() => this.conn.reducers.sendShared({ address, payload, roomSig }));
       },
       pull: async () => {
         const rows = await this.#snapshot(sharedSql(address), () => [...this.conn.db.myMessages.iter()].filter(isShared(address)));
-        return open(rows.sort((a, b) => (a.id < b.id ? -1 : 1)).map(toEnvelope), new Set());
+        return open(rows.sort((a, b) => (a.id < b.id ? -1 : 1)), new Set());
       },
       watch: (onMessage, onError) => {
         const seen = new Set<string>();
@@ -222,8 +264,8 @@ export class Client {
         let queue = Promise.resolve(); // decrypt is async; keep delivery in id order
         const w: Watch = {
           addr: address, shared: true, onError, cursor: 0n, skipHistory: false,
-          onMessage: e => {
-            queue = queue.then(async () => (await open([e], seen)).forEach(m => { if (!stopped) onMessage(m); }))
+          onMessage: row => {
+            queue = queue.then(async () => (await open([row], seen)).forEach(m => { if (!stopped) onMessage(m); }))
               .catch(err => { if (!stopped) onError?.(err); });
           },
         };
@@ -235,15 +277,15 @@ export class Client {
 
   /** Messages you're allowed to read, oldest first. Rejects if the topic doesn't exist; empty if you can't read it. */
   // ponytail: paging is client-side over the subscribed set; add server-side paging if topics get large.
-  async pull(addr: string, opts: { afterId?: bigint; limit?: number } = {}): Promise<Envelope[]> {
+  async pull(addr: string, opts: { afterId?: bigint; limit?: number } = {}): Promise<Message[]> {
     const id = await this.#topicId(addr);
     const rows = await this.#snapshot(`SELECT * FROM my_messages WHERE topic_id = ${id}`,
       () => [...this.conn.db.myMessages.iter()].filter(m => m.topicId === id));
     return rows
       .filter(m => opts.afterId === undefined || m.id > opts.afterId)
       .sort((a, b) => (a.id < b.id ? -1 : 1))
-      .slice(0, opts.limit)
-      .map(toEnvelope);
+      .flatMap(m => toMessage(m) ?? [])
+      .slice(0, opts.limit); // after dropping
   }
 
   /**
@@ -252,12 +294,13 @@ export class Client {
    */
   watch(
     addr: string,
-    onMessage: (e: Envelope) => void,
+    onMessage: (m: Message) => void,
     onError?: (err: Error) => void,
     opts: WatchOptions = {}
   ): () => void {
     const w: Watch = {
-      addr, onMessage, onError,
+      addr, onError,
+      onMessage: row => { const m = toMessage(row); if (m) onMessage(m); },
       cursor: typeof opts.from === 'bigint' ? opts.from : 0n, // ids start at 1
       skipHistory: opts.from === 'now',
     };
@@ -270,8 +313,8 @@ export class Client {
     return () => { this.#watches.delete(w); w.stop?.(); };
   }
 
-  /** Follow a set of topics you can change at any time. Envelopes carry their group and topic. */
-  stream(onMessage: (e: Envelope) => void, onError?: (err: Error, addr: string) => void): TopicStream {
+  /** Follow a set of topics you can change at any time. Messages carry their group and topic. */
+  stream(onMessage: (m: Message) => void, onError?: (err: Error, addr: string) => void): TopicStream {
     const stops = new Map<string, () => void>();
     const remove = (addr: string) => { stops.get(addr)?.(); stops.delete(addr); };
     return {
@@ -328,7 +371,7 @@ export class Client {
     const deliver = (m: MessageRow) => {
       if (stopped || m.id <= w.cursor) return;
       w.cursor = m.id;
-      w.onMessage(toEnvelope(m));
+      w.onMessage(m); // dropped rows still advance the cursor
     };
     const onInsert = (_ctx: unknown, m: MessageRow) => { if (live && match(m)) deliver(m); };
     conn.db.myMessages.onInsert(onInsert);

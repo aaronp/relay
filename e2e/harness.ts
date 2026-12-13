@@ -1,6 +1,12 @@
 // e2e precondition: `spacetime start --listen-addr 127.0.0.1:3025` is running (the CLI's `relay-local` server; `make dev` adds it).
 import { connect, generatePrivateKey, privateKeySigner, type Client } from '../client/src';
 
+/** Sends payload as-is through the send procedure, bypassing the client's envelope; throws the server's text. */
+export async function sendRaw(client: Client, address: string, payload: Uint8Array) {
+  const err = await client.conn.procedures.send({ address, payload });
+  if (err) throw new Error(err);
+}
+
 export const URI = process.env.RELAY_TEST_URI ?? 'ws://127.0.0.1:3025';
 const SERVER = process.env.RELAY_TEST_SERVER ?? 'relay-local';
 const ROOT = new URL('..', import.meta.url).pathname;

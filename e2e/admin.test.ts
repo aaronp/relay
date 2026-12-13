@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { setup } from './harness';
+import { sendRaw, setup } from './harness';
 
 let env: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { env = await setup(); });
@@ -75,8 +75,8 @@ test('stats count accepted sends only; topics() shows perms', async () => {
   env.addAdmin(address);
   const other = await env.user();
   await client.admin.setTopicKeys('st.t', 'write', [address]);
-  await client.send('st.t', enc('hello'));
-  await client.send('st.t', enc('hi'));
+  await sendRaw(client, 'st.t', enc('hello'));
+  await sendRaw(client, 'st.t', enc('hi'));
   await expect(other.client.send('st.t', enc('nope'))).rejects.toThrow('not permitted');
   const t = (await client.admin.topics()).find(t => t.address === 'st.t')!;
   expect(t).toMatchObject({ messages: 2, bytes: 7, write: [address], read: undefined });

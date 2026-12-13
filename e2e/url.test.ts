@@ -20,5 +20,5 @@ test.skipIf(!process.env.RELAY_TEST_PERMISSION_URL)('public URL grants via fetch
   env.admin('set_config', JSON.stringify(process.env.RELAY_TEST_PERMISSION_URL), '60');
   const { client } = await env.user();
   await client.send('e2e.url', enc('via url'));
-  expect((await client.pull('e2e.url')).map(m => new TextDecoder().decode(m.payload))).toEqual(['via url']);
+  expect((await client.pull('e2e.url')).map(m => new TextDecoder().decode(m.bytes))).toEqual(['via url']);
 });

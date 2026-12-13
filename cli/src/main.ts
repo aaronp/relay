@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { connect, deriveShared, generatePrivateKey, privateKeySigner, setLogLevel, type Client, type Envelope, type SharedMessage } from '@pritzlaff/relay-client';
+import { connect, deriveShared, generatePrivateKey, privateKeySigner, setLogLevel, type Client, type Message } from '@pritzlaff/relay-client';
 import { displayText, parseAfter, parseTopicAddr } from './args';
 import { loadConfig, type Config } from './config';
 import { VERSION, checkForUpdate } from './version';
@@ -69,9 +69,11 @@ function chatSigner(cfg: Config) {
   }
 }
 
-function printShared(m: SharedMessage, json?: boolean) {
-  if (json) console.log(JSON.stringify({ id: String(m.id), sentAt: m.sentAt.toISOString(), publicKey: m.publicKey, content: m.content }));
-  else console.log(`${m.sentAt.toISOString()} ${m.publicKey} ${displayText(m.content)}`);
+// TODO(task 3): interim bridge to the 2.0 Message; same output fields as 1.x.
+function printShared(m: Message, json?: boolean) {
+  const content = new TextDecoder().decode(m.bytes);
+  if (json) console.log(JSON.stringify({ id: String(m.id), sentAt: m.sentAt.toISOString(), publicKey: m.publicKey, content }));
+  else console.log(`${m.sentAt.toISOString()} ${m.publicKey} ${displayText(content)}`);
 }
 
 /** send / pull / room show on a shared room, over an unproven connection. */
@@ -106,14 +108,16 @@ function client(cfg: Config): Promise<Client> {
   return connect({ uri: cfg.server, db: cfg.db, signer });
 }
 
-function printMessage(e: Envelope, json?: boolean) {
-  const b64 = Buffer.from(e.payload).toString('base64');
+// TODO(task 3): interim bridge to the 2.0 Message; same output fields as 1.x.
+function printMessage(e: Message, json?: boolean) {
+  const b64 = Buffer.from(e.bytes).toString('base64');
   if (json) {
-    console.log(JSON.stringify({ ...e, id: String(e.id), sentAt: e.sentAt.toISOString(), payload: b64 }));
+    const { id, group, topic, sentAt, sender, digest } = e;
+    console.log(JSON.stringify({ id: String(id), group, topic, sentAt: sentAt.toISOString(), sender, digest, payload: b64 }));
     return;
   }
   let text: string;
-  try { text = displayText(new TextDecoder('utf-8', { fatal: true }).decode(e.payload)); } catch { text = `base64:${b64}`; }
+  try { text = displayText(new TextDecoder('utf-8', { fatal: true }).decode(e.bytes)); } catch { text = `base64:${b64}`; }
   console.log(`${e.sentAt.toISOString()} ${e.sender} ${text}`);
 }
 

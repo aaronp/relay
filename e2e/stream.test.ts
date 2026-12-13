@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type Client, type Envelope } from '../client/src';
+import { type Client, type Message } from '../client/src';
 import { setup } from './harness';
 
 let env: Awaited<ReturnType<typeof setup>>;
 const enc = (s: string) => new TextEncoder().encode(s);
-const text = (e: Envelope) => `${e.group}.${e.topic}:${new TextDecoder().decode(e.payload)}`;
+const text = (e: Message) => `${e.topic}:${new TextDecoder().decode(e.bytes)}`;
 
 const until = async (cond: () => boolean, ms = 3000) => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (cond()) return true;

@@ -1,12 +1,10 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type Client, type Envelope } from '../client/src';
+import { envelopeDigest, type Client, type Message } from '../client/src';
 import { setup } from './harness';
 
 let env: Awaited<ReturnType<typeof setup>>;
 const enc = (s: string) => new TextEncoder().encode(s);
-const dec = (e: Envelope) => new TextDecoder().decode(e.payload);
-const sha256Hex = async (b: Uint8Array) =>
-  Buffer.from(await crypto.subtle.digest('SHA-256', b)).toString('hex');
+const dec = (e: Message) => new TextDecoder().decode(e.bytes);
 
 const until = async (cond: () => boolean, ms: number) => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) if (cond()) return true;
@@ -37,9 +35,9 @@ test('reader with a read key sees messages, others see none', async () => {
   expect(msgs).toHaveLength(1);
   expect(msgs[0].sender).toBe(writerAddress);
   expect(msgs[0].group).toBe('g');
-  expect(msgs[0].topic).toBe('r');
-  expect(msgs[0].digest).toBe(await sha256Hex(enc('hi')));
-  expect(msgs[0].payload).toEqual(enc('hi'));
+  expect(msgs[0].topic).toBe('g.r');
+  expect(msgs[0].digest).toBe(envelopeDigest('g.r', msgs[0].signedAt!.getTime(), undefined, enc('hi')));
+  expect(msgs[0].bytes).toEqual(enc('hi'));
   expect(msgs[0].sentAt).toBeInstanceOf(Date);
   expect(await (await env.user()).client.pull('g.r')).toEqual([]);
   expect(await (await env.anon()).pull('g.r')).toEqual([]);
@@ -55,7 +53,7 @@ test('pull paging', async () => {
 });
 
 test('watch receives new messages', async () => {
-  const got: Envelope[] = [];
+  const got: Message[] = [];
   const stop = (await reader()).watch('g.r', e => got.push(e));
   await until(() => got.length > 0, 2000); // existing messages first
   const before = got.length;
