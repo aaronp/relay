@@ -15,9 +15,10 @@ if [ -z "$bun" ]; then
 fi
 
 "$bun" install -g @pritzlaff/relay-cli || fail "bun install -g @pritzlaff/relay-cli failed"
-"$bun" x relay --version || fail "installed, but could not run relay"
+gbin=$("$bun" pm bin -g) || fail "could not locate Bun's global bin"
+"$gbin/relay" --version || fail "installed, but could not run relay"
 
 case ":$PATH:" in
-  *":$HOME/.bun/bin:"*) ;;
-  *) echo 'Add Bun to your PATH:  export PATH="$HOME/.bun/bin:$PATH"' ;;
+  *":$gbin:"*) ;;
+  *) echo "Add relay to your PATH:  export PATH=\"$gbin:\$PATH\"" ;;
 esac

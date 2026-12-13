@@ -7,8 +7,13 @@ const script = join(import.meta.dir, "../public/install.sh");
 
 const stub = (failInstall = false) => `#!/bin/sh
 echo "$@" >> "$HOME/bun.log"
-if [ "$1" = install ]; then ${failInstall ? "exit 1" : "exit 0"}; fi
-if [ "$1" = x ]; then echo "relay 2.0.0"; fi
+if [ "$1" = pm ]; then echo "$HOME/.bun/bin"; exit 0; fi
+if [ "$1" = install ]; then
+  ${failInstall ? "exit 1" : ""}
+  mkdir -p "$HOME/.bun/bin"
+  printf '#!/bin/sh\\necho relay 2.0.0\\n' > "$HOME/.bun/bin/relay"
+  chmod +x "$HOME/.bun/bin/relay"
+fi
 `;
 
 function put(path: string, body: string) {
@@ -40,13 +45,14 @@ test("with bun on PATH, it runs bun install -g @pritzlaff/relay-cli and exits 0"
   expect(r.code).toBe(0);
   expect(r.log).toContain("install -g @pritzlaff/relay-cli");
   expect(r.out).toContain("relay 2.0.0");
+  expect(r.log).not.toContain("x relay");
 });
 
 test("with bun only at ~/.bun/bin, it uses it without reinstalling and prints the PATH line", () => {
   const r = run({ atHome: true });
   expect(r.code).toBe(0);
   expect(r.log).toContain("install -g @pritzlaff/relay-cli");
-  expect(r.out).toContain('export PATH="$HOME/.bun/bin:$PATH"');
+  expect(r.out).toContain(`export PATH="${r.home}/.bun/bin:$PATH"`);
 });
 
 test('when bun install fails, it exits non-zero with "relay install:" on stderr', () => {
