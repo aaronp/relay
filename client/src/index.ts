@@ -3,7 +3,8 @@ import { deriveShared, openMessage, sealMessage } from './shared';
 import { loginText, type Signer } from './signer';
 
 export { displayText } from './text';
-export { deriveShared, normalizeCode, normalizePhrase, openMessage, sealMessage, sharedPostText, type Inner, type SharedKeys } from './shared';
+export { envelopeDigest, isFrame, openEnvelope, sealEnvelope, type Opened } from './envelope';
+export { deriveShared, normalizeCode, normalizePhrase, openMessage, sealMessage, sharedPostText, type SharedKeys } from './shared';
 export { generatePrivateKey, loginText, privateKeySigner, type Signer } from './signer';
 export { setGlobalLogLevel as setLogLevel } from 'spacetimedb';
 
@@ -198,16 +199,17 @@ export class Client {
       const out: SharedMessage[] = [];
       for (const e of rows) {
         const m = await openMessage(keys, e.payload);
-        if (!m || seen.has(`${m.publicKey}:${m.hash}`)) continue;
-        seen.add(`${m.publicKey}:${m.hash}`);
-        out.push({ id: e.id, publicKey: m.publicKey, content: m.content, sentAt: e.sentAt });
+        // TODO(task 2): temporary adapter from Opened to the old SharedMessage.
+        if (!m || seen.has(`${m.publicKey}:${m.digest}`)) continue;
+        seen.add(`${m.publicKey}:${m.digest}`);
+        out.push({ id: e.id, publicKey: m.publicKey, content: new TextDecoder().decode(m.body), sentAt: e.sentAt });
       }
       return out;
     };
     return {
       address,
       send: async content => {
-        const { payload, roomSig } = await sealMessage(keys, opts.identity, content);
+        const { payload, roomSig } = await sealMessage(keys, opts.identity, new TextEncoder().encode(content), { contentType: 'text/plain; charset=utf-8' });
         await this.#call(() => this.conn.reducers.sendShared({ address, payload, roomSig }));
       },
       pull: async () => {
