@@ -2,8 +2,8 @@
 import { parseArgs } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { connect, deriveShared, generatePrivateKey, privateKeySigner, setLogLevel, type Client, type Envelope, type SharedMessage } from '@pritzlaff/relay-client';
-import { displayText, parseAfter, parseTopicAddr } from './args';
+import { connect, deriveShared, generatePrivateKey, privateKeySigner, messageText, setLogLevel, type Client, type Message } from '@pritzlaff/relay-client';
+import { parseAfter, parseTopicAddr } from './args';
 import { loadConfig, type Config } from './config';
 import { VERSION, checkForUpdate } from './version';
 
@@ -11,9 +11,9 @@ const USAGE = `usage:
   relay key new [--force]
   relay key show
   relay topic list [--group <g>] [--json]
-  relay send --topic <g.t> (-m <text> | --file <path>)
+  relay send --topic <g.t> (-m <text> | --file <path> [--type <content-type>])
   relay pull --topic <g.t> [--after <id>] [--watch] [--json]
-  relay send --room <phrase> [--code <c>] -m <text>
+  relay send --room <phrase> [--code <c>] (-m <text> | --file <path> [--type <content-type>])
   relay pull --room <phrase> [--code <c>] [--watch] [--json]
   relay room show --room <phrase> [--code <c>]
 rooms connect unproven and sign with a separate chat key: --chat-key <file> (or RELAY_CHAT_KEY_FILE;
@@ -28,7 +28,7 @@ const { values: o, positionals: [cmd, sub] } = parseArgs({
   options: {
     group: { type: 'string' }, topic: { type: 'string' }, force: { type: 'boolean' },
     room: { type: 'string' }, code: { type: 'string' }, 'chat-key': { type: 'string' },
-    message: { type: 'string', short: 'm' }, file: { type: 'string' },
+    message: { type: 'string', short: 'm' }, file: { type: 'string' }, type: { type: 'string' },
     watch: { type: 'boolean' }, json: { type: 'boolean' }, after: { type: 'string' },
     server: { type: 'string' }, db: { type: 'string' }, key: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
@@ -69,11 +69,6 @@ function chatSigner(cfg: Config) {
   }
 }
 
-function printShared(m: SharedMessage, json?: boolean) {
-  if (json) console.log(JSON.stringify({ id: String(m.id), sentAt: m.sentAt.toISOString(), publicKey: m.publicKey, content: m.content }));
-  else console.log(`${m.sentAt.toISOString()} ${m.publicKey} ${displayText(m.content)}`);
-}
-
 /** send / pull / room show on a shared room, over an unproven connection. */
 async function runRoom(cfg: Config, key: string, phrase: string): Promise<number> {
   if (o.topic) throw new Error(`use --room or --topic, not both\n${USAGE}`);
@@ -83,12 +78,12 @@ async function runRoom(cfg: Config, key: string, phrase: string): Promise<number
   const c = await connect({ uri: cfg.server, db: cfg.db });
   try {
     const room = await c.shared(phrase, { code: o.code, identity });
-    if (key === 'send') { await room.send(need(o.message, 'message (-m)')); return 0; }
+    if (key === 'send') { const [b, opts] = await body(); await room.send(b, opts); return 0; }
     if (!o.watch) {
-      for (const m of await room.pull()) printShared(m, o.json);
+      for (const m of await room.pull()) printMessage(m, o.json);
       return 0;
     }
-    const failed = new Promise<never>((_, reject) => room.watch(m => printShared(m, o.json), reject));
+    const failed = new Promise<never>((_, reject) => room.watch(m => printMessage(m, o.json), reject));
     await Promise.race([c.closed, failed]);
     throw new Error('connection closed');
   } finally {
@@ -106,15 +101,27 @@ function client(cfg: Config): Promise<Client> {
   return connect({ uri: cfg.server, db: cfg.db, signer });
 }
 
-function printMessage(e: Envelope, json?: boolean) {
-  const b64 = Buffer.from(e.payload).toString('base64');
+/** Plain: `<time> <publicKey>[ (unsigned)] <text or base64:...>`. JSON: every Message field, bytes as base64. */
+function printMessage(m: Message, json?: boolean) {
+  const b64 = Buffer.from(m.bytes).toString('base64');
   if (json) {
-    console.log(JSON.stringify({ ...e, id: String(e.id), sentAt: e.sentAt.toISOString(), payload: b64 }));
+    console.log(JSON.stringify({ ...m, id: String(m.id), sentAt: m.sentAt.toISOString(), signedAt: m.signedAt?.toISOString(), bytes: b64 }));
     return;
   }
-  let text: string;
-  try { text = displayText(new TextDecoder('utf-8', { fatal: true }).decode(e.payload)); } catch { text = `base64:${b64}`; }
-  console.log(`${e.sentAt.toISOString()} ${e.sender} ${text}`);
+  const ct = m.contentType?.toLowerCase();
+  const text = (ct ? ct.startsWith('text/') || ct.includes('json') : isUtf8(m.bytes)) ? messageText(m) : `base64:${b64}`;
+  console.log(`${m.sentAt.toISOString()} ${m.publicKey}${m.signed ? '' : ' (unsigned)'} ${text}`);
+}
+
+const isUtf8 = (b: Uint8Array) => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
+
+/** -m is always text; --file is raw bytes typed by --type (default application/octet-stream). */
+async function body(): Promise<[string | Uint8Array, { contentType?: string }]> {
+  if (!o.file) {
+    if (o.type) throw new Error('--type needs --file');
+    return [need(o.message, 'message (-m)'), {}];
+  }
+  return [new Uint8Array(await Bun.file(o.file).arrayBuffer()), { contentType: o.type ?? 'application/octet-stream' }];
 }
 
 async function run(): Promise<number> {
@@ -149,10 +156,8 @@ async function run(): Promise<number> {
         return 0;
       }
       case 'send': {
-        const payload = o.file
-          ? new Uint8Array(await Bun.file(o.file).arrayBuffer())
-          : new TextEncoder().encode(need(o.message, 'message (-m)'));
-        await c.send(parseTopicAddr(need(o.topic, 'topic')), payload);
+        const [b, opts] = await body();
+        await c.send(parseTopicAddr(need(o.topic, 'topic')), b, opts);
         return 0;
       }
       case 'pull': {

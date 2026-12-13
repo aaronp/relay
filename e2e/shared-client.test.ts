@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { setup } from './harness';
-import { deriveShared, generatePrivateKey, privateKeySigner, sealMessage, sharedPostText, type SharedMessage } from '../client/src';
+import { deriveShared, messageText, generatePrivateKey, privateKeySigner, sealMessage, sharedPostText, type Message } from '../client/src';
 
 let env: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { env = await setup(); });
 afterAll(() => env?.teardown());
 
+const utf8 = (s: string) => new TextEncoder().encode(s);
 const identity = () => privateKeySigner(generatePrivateKey());
 const DEFAULTS = {
   permissioned: { maxPayload: 65536, perMinute: 0, maxStoredBytes: 0, retentionSecs: 0 },
@@ -14,13 +15,13 @@ const DEFAULTS = {
 
 /** Resolves once `n` messages arrived, or rejects after `ms`. */
 const collect = (n: number, ms = 5000) => {
-  const got: SharedMessage[] = [];
+  const got: Message[] = [];
   let done!: () => void;
   const ready = new Promise<void>((resolve, reject) => {
     done = resolve;
-    setTimeout(() => reject(new Error(`got ${got.map(m => m.content)} of ${n} within ${ms}ms`)), ms);
+    setTimeout(() => reject(new Error(`got ${got.map(messageText)} of ${n} within ${ms}ms`)), ms);
   });
-  return { got, ready, onMessage: (m: SharedMessage) => { got.push(m); if (got.length >= n) done(); } };
+  return { got, ready, onMessage: (m: Message) => { got.push(m); if (got.length >= n) done(); } };
 };
 
 test('limits() on a fresh database equals the defaults', async () => {
@@ -34,7 +35,7 @@ test('two members exchange messages; sender is the inner identity', async () => 
   expect(a.address).toBe(b.address);
   await a.send('hi');
   await b.send('yo');
-  expect((await b.pull()).map(m => ({ content: m.content, publicKey: m.publicKey }))).toEqual([
+  expect((await b.pull()).map(m => ({ content: messageText(m), publicKey: m.publicKey }))).toEqual([
     { content: 'hi', publicKey: ia.address.toLowerCase() },
     { content: 'yo', publicKey: ib.address.toLowerCase() },
   ]);
@@ -55,7 +56,7 @@ test('watch on an empty room receives the first post', async () => {
   await room.send('first');
   await ready;
   stop();
-  expect(got.map(m => m.content)).toEqual(['first']);
+  expect(got.map(messageText)).toEqual(['first']);
 });
 
 test('forged and duplicate payloads are dropped', async () => {
@@ -64,13 +65,13 @@ test('forged and duplicate payloads are dropped', async () => {
   const keys = await deriveShared('forgery room');
   const other = await deriveShared('another room');
   // Encrypted with this room's key, inner signed for another topic, valid room signature.
-  const { payload } = await sealMessage({ ...keys, address: other.address }, identity(), 'forged');
+  const { payload } = await sealMessage({ ...keys, address: other.address }, identity(), utf8('forged'));
   const roomSig = await privateKeySigner(keys.roomKey).signMessage(sharedPostText(keys.address, new Bun.CryptoHasher('sha256').update(payload).digest('hex')));
   await client.conn.reducers.sendShared({ address: keys.address, payload, roomSig });
-  const dup = await sealMessage(keys, identity(), 'twice');
+  const dup = await sealMessage(keys, identity(), utf8('twice'));
   await client.conn.reducers.sendShared({ address: keys.address, payload: dup.payload, roomSig: dup.roomSig });
   await client.conn.reducers.sendShared({ address: keys.address, payload: dup.payload, roomSig: dup.roomSig });
-  expect((await room.pull()).map(m => m.content)).toEqual(['twice']);
+  expect((await room.pull()).map(messageText)).toEqual(['twice']);
 });
 
 test('oversize content rejects with server text', async () => {
@@ -122,7 +123,7 @@ test('watch survives cleanup and re-creation', async () => {
     await room.send('two');
     await ready;
     stop();
-    expect(got.map(m => m.content)).toEqual(['one', 'two']);
+    expect(got.map(messageText)).toEqual(['one', 'two']);
   } finally {
     env.admin('set_limits', '"shared"', '4096', '60', '5242880', '3600');
   }

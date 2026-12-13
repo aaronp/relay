@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { setup } from './harness';
+import { sendRaw, setup } from './harness';
 
 let env: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { env = await setup(); });
@@ -49,9 +49,9 @@ test('send rejects invalid names before fetching', async () => {
 test('payload size limits', async () => {
   const { client, address } = await env.user();
   env.keys('g.big', 'write', [address]);
-  await client.send('g.big', new Uint8Array(0));
-  await client.send('g.big', new Uint8Array(65536));
-  await expect(client.send('g.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
+  await sendRaw(client, 'g.big', new Uint8Array(0));
+  await sendRaw(client, 'g.big', new Uint8Array(65536));
+  await expect(sendRaw(client, 'g.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
 });
 
 test('removing a write key stops sends', async () => {

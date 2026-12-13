@@ -1,10 +1,10 @@
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { privateKeySigner, recoverAddress, type Signer } from './signer';
+import { openEnvelope, sealEnvelope, type Opened } from './envelope';
+import { privateKeySigner, type Signer } from './signer';
 
 export type SharedKeys = { address: string; roomKey: string; aesKey: Uint8Array };
-export type Inner = { v: 1; publicKey: string; sentAt: number; content: string; hash: string; signature: string };
 
 const enc = new TextEncoder();
 const sha = (s: Uint8Array | string) => bytesToHex(sha256(s));
@@ -33,27 +33,22 @@ export async function deriveShared(phrase: string, code?: string): Promise<Share
 }
 
 const aes = (k: SharedKeys, use: 'encrypt' | 'decrypt') => crypto.subtle.importKey('raw', k.aesKey, 'AES-GCM', false, [use]);
-const hashOf = (address: string, sentAt: number, content: string) => sha(enc.encode(JSON.stringify([address, sentAt, content])));
 
-export async function sealMessage(keys: SharedKeys, identity: Signer, content: string, sentAt = Date.now()) {
-  const hash = hashOf(keys.address, sentAt, content);
-  const inner: Inner = { v: 1, publicKey: identity.address.toLowerCase(), sentAt, content, hash, signature: await identity.signMessage(hash) };
+export async function sealMessage(keys: SharedKeys, identity: Signer, body: Uint8Array,
+  opts?: { contentType?: string; sentAt?: number }): Promise<{ payload: Uint8Array; roomSig: string }> {
+  const frame = await sealEnvelope(keys.address, identity, body, opts);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aes(keys, 'encrypt'), enc.encode(JSON.stringify(inner))));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aes(keys, 'encrypt'), frame));
   const payload = new Uint8Array([...iv, ...ct]);
   const roomSig = await privateKeySigner(keys.roomKey).signMessage(sharedPostText(keys.address, sha(payload)));
-  return { payload, roomSig, inner };
+  return { payload, roomSig };
 }
 
-/** Decrypts and verifies; null (never throws) when anything is wrong. */
-export async function openMessage(keys: SharedKeys, payload: Uint8Array): Promise<Inner | null> {
+/** Decrypts and verifies the frame inside (topic = the room address); null (never throws) when anything is wrong. */
+export async function openMessage(keys: SharedKeys, payload: Uint8Array): Promise<Opened | null> {
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: payload.slice(0, 12) }, await aes(keys, 'decrypt'), payload.slice(12));
-    const m = JSON.parse(new TextDecoder().decode(plain)) as Inner;
-    if (m?.v !== 1 || typeof m.content !== 'string' || !Number.isFinite(m.sentAt) || typeof m.publicKey !== 'string'
-      || typeof m.signature !== 'string' || typeof m.hash !== 'string' || m.hash !== hashOf(keys.address, m.sentAt, m.content)) return null;
-    const signer = recoverAddress(m.hash, m.signature);
-    return signer === m.publicKey.toLowerCase() ? { ...m, publicKey: signer } : null;
+    return openEnvelope(keys.address, new Uint8Array(plain));
   } catch {
     return null;
   }

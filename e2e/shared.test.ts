@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { setup } from './harness';
+import { sendRaw, setup } from './harness';
 import { deriveShared, generatePrivateKey, openMessage, privateKeySigner, sealMessage, type Client, type SharedKeys } from '../client/src';
 
 let env: Awaited<ReturnType<typeof setup>>;
@@ -7,9 +7,10 @@ beforeAll(async () => { env = await setup(); });
 afterAll(() => env?.teardown());
 
 const [A, B, C] = await Promise.all(['alpha', 'bravo', 'charlie'].map(p => deriveShared(p, 'e2e')));
+const utf8 = (s: string) => new TextEncoder().encode(s);
 const signer = () => privateKeySigner(generatePrivateKey());
 const post = async (client: Client, keys: SharedKeys, text: string) => {
-  const { payload, roomSig } = await sealMessage(keys, signer(), text);
+  const { payload, roomSig } = await sealMessage(keys, signer(), utf8(text));
   await client.conn.reducers.sendShared({ address: keys.address, payload, roomSig });
 };
 const limits = (e: typeof env, ...v: (string | number)[]) => e.admin('set_limits', ...['"shared"', ...v.map(String)]);
@@ -21,12 +22,12 @@ test('anyone can post with the room key; stored sender is anonymous even when pr
   const msgs = await (await env.anon()).pull(A.address);
   expect(msgs).toHaveLength(1);
   expect(msgs[0]).toMatchObject({ sender: 'anonymous', group: '', topic: A.address });
-  expect((await openMessage(A, msgs[0].payload))?.content).toBe('hello room');
+  expect(new TextDecoder().decode((await openMessage(A, msgs[0].bytes))?.body)).toBe('hello room');
 });
 
 test('wrong room signature is rejected', async () => {
   const a = await env.anon();
-  const { payload, roomSig } = await sealMessage(A, signer(), 'x');
+  const { payload, roomSig } = await sealMessage(A, signer(), utf8('x'));
   await expect(a.conn.reducers.sendShared({ address: B.address, payload, roomSig })).rejects.toThrow('bad room signature');
 });
 
@@ -102,8 +103,8 @@ test('set_limits is admin only and validates', async () => {
 test('permissioned send unchanged', async () => {
   const { client, address } = await env.user();
   env.keys('perm.big', 'write', [address]);
-  await client.send('perm.big', new Uint8Array(65536));
-  await expect(client.send('perm.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
+  await sendRaw(client, 'perm.big', new Uint8Array(65536));
+  await expect(sendRaw(client, 'perm.big', new Uint8Array(65537))).rejects.toThrow('payload too large (65537 > 65536 bytes)');
 });
 
 test('shared topics ignore the permission URL', async () => {
