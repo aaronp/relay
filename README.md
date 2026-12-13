@@ -222,6 +222,8 @@ make ui      # then open http://127.0.0.1:5173
 CI's `pages` job publishes the UI to https://aaronp.github.io/relay/ after every passing push to `master`.
 There it connects to `wss://maincloud.spacetimedb.com` and the `aaronp-relay` database by default.
 
+Docs (install, CLI, library) are at https://aaronp.github.io/relay/docs/.
+
 One-time setup: in the repo, go to **Settings → Pages → Source** and choose **GitHub Actions**.
 
 **Security caveat:** every `aaronp.github.io/*` site shares that origin, so they also share its `localStorage`,
@@ -270,12 +272,12 @@ Before the first CI deploy, set up the GitHub repo:
 
 ## Release to npm
 
-Releases run from your machine. The client and CLI share a version.
+Releases run from your machine. The client and CLI share a version. Log in to npm once (`npm login`, as an account that can publish to
+`@pritzlaff`); `bun publish` uses that login from `~/.npmrc`.
 
 ```sh
 make bump-patch      # or bump-minor, bump-major
 git commit -am "release x.y.z"
-export NPM_TOKEN=... # a granular npm access token with write access to the @pritzlaff scope
 make publish         # skips any version that's already on npm, then tags HEAD vx.y.z
 git push origin vx.y.z
 ```
@@ -294,6 +296,8 @@ a terminal, the CLI also checks npm at most once a day and says when a newer ver
 (`RELAY_NO_UPDATE_CHECK=1` turns this off).
 
 ```sh
+curl -fsSL https://aaronp.github.io/relay/install.sh | bash   # installs Bun if needed, then the CLI
+# or, if you already have Bun:
 bun install -g @pritzlaff/relay-cli
 relay --version
 
@@ -328,12 +332,12 @@ contains `"*"`. A missing `--key` / `RELAY_KEY_FILE` file is an error.
 bun add @pritzlaff/relay-client        # or: npm install @pritzlaff/relay-client
 ```
 
-To try the script below, run a local server from a checkout of this repo (`make dev`), then grant your key
-access (see [Permissions](#permissions)). The script prints its address; run it once, then grant that address:
+To try the script below, run a local server from a checkout of this repo (`make dev`), then open the topic to everyone
+(for a local try only; real setups grant specific keys, see [Permissions](#permissions)):
 
 ```sh
-spacetime call -s relay-local aaronp-relay set_topic_keys demo.news write '["<address>"]'
-spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["<address>"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news write '["*"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["*"]'
 ```
 
 Save this as `relay-demo.ts` and run `bun relay-demo.ts`.
@@ -346,19 +350,6 @@ const signer = privateKeySigner(process.env.RELAY_KEY ?? generatePrivateKey());
 console.log('address:', signer.address);
 
 const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay', signer });
-
-// Stream: existing messages first, then each new one as it arrives. Topics are `group.topic`.
-let seen = 0;
-const allSeen = new Promise<void>(resolve => {
-  const stop = client.watch(
-    'demo.news',
-    msg => {
-      console.log(`stream: ${msg.publicKey} ${messageText(msg)}`);
-      if (++seen === 3) { stop(); resolve(); }
-    },
-    err => console.error('watch failed:', err.message),
-  );
-});
 
 // Send. A body is a string or bytes, up to 64 KiB including the envelope; pass { contentType } for bytes.
 // The topic appears when the first message arrives.
@@ -376,6 +367,19 @@ console.log('pull:', page.map(msg => messageText(msg)));
 const rest = await client.pull('demo.news', { afterId: page.at(-1)!.id });
 console.log('next:', rest.map(msg => messageText(msg)));
 
+// Stream: existing messages first, then each new one as it arrives. Start it after the sends so the topic exists; it replays all 3.
+let seen = 0;
+const allSeen = new Promise<void>(resolve => {
+  const stop = client.watch(
+    'demo.news',
+    msg => {
+      console.log(`stream: ${msg.publicKey} ${messageText(msg)}`);
+      if (++seen === 3) { stop(); resolve(); }
+    },
+    err => console.error('watch failed:', err.message),
+  );
+});
+
 await allSeen;
 client.close();
 ```
@@ -390,7 +394,7 @@ message says which topic it came from (`msg.group`, `msg.topic`).
 
 ```ts
 const stream = client.stream(
-  msg => console.log(`${msg.group}.${msg.topic}: ${messageText(msg)}`),
+  msg => console.log(`${msg.topic}: ${messageText(msg)}`),
   (err, addr) => console.error(addr, err.message),  // the topic has left the set
 );
 

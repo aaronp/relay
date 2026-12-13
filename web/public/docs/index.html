@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>relay docs</title>
+<style>
+:root { --bg: #14171d; --pane: #1c2028; --fg: #e3e6ec; --muted: #8b93a5; --line: #2c323d; --accent: #6b9cff; --ok: #4cc27f; font: 15px/1.55 system-ui, sans-serif; color: var(--fg); background: var(--bg); color-scheme: dark; }
+body { margin: 0; }
+nav { position: sticky; top: 0; background: var(--pane); border-bottom: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 16px; flex-wrap: wrap; }
+nav .ui { margin-left: auto; }
+a { color: var(--accent); }
+main { max-width: 780px; margin: 0 auto; padding: 8px 16px 64px; }
+h2, h3 { scroll-margin-top: 56px; }
+h1 { font-size: 26px; } h2 { font-size: 20px; margin-top: 40px; border-bottom: 1px solid var(--line); padding-bottom: 6px; } h3 { font-size: 15px; color: var(--muted); }
+code { font: 13px ui-monospace, monospace; }
+:not(pre) > code { background: var(--pane); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
+.block { margin: 12px 0; display: flex; flex-direction: column; }
+pre { margin: 0; background: var(--pane); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow: auto; }
+.block button { order: -1; align-self: flex-end; margin-bottom: 4px; font: 12px system-ui, sans-serif; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+.block button:hover { border-color: var(--accent); }
+.muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<nav aria-label="Docs">
+  <a href="#install">Install</a><a href="#cli">CLI</a><a href="#library">Library</a><a href="#built-on-relay">Built on relay</a>
+  <a class="ui" href="../">Web UI</a>
+</nav>
+<main>
+<h1>relay</h1>
+<p class="muted">Signed, topic-based messaging on SpacetimeDB, with a CLI and a TypeScript client. This page is the short version; the
+<a href="https://github.com/aaronp/relay#readme">README</a> covers permissions, admin, deploy and release.</p>
+
+<h2 id="install">Install</h2>
+<p>The CLI runs on <a href="https://bun.sh">Bun</a>. This installs Bun if you don't have it, then the CLI:</p>
+<pre>curl -fsSL https://aaronp.github.io/relay/install.sh | bash</pre>
+<p>Already have Bun?</p>
+<pre>bun install -g @pritzlaff/relay-cli
+relay --version</pre>
+
+<h2 id="cli">CLI</h2>
+<p><code>relay --version</code> prints the version and the git SHA it was built from. At a terminal, the CLI checks npm at most once a day and says
+when a newer version is out (<code>RELAY_NO_UPDATE_CHECK=1</code> turns this off).</p>
+<pre># Point it at a server, and make a key (then ask the publisher or an admin to grant its address).
+export RELAY_SERVER=ws://127.0.0.1:3025 RELAY_DB=aaronp-relay
+relay key new
+relay key show
+
+relay topic list [--group demo] [--json]
+relay send --topic demo.news -m "hello"
+relay send --topic demo.news --file photo.png --type image/png  # raw bytes; --type defaults to application/octet-stream
+relay pull --topic demo.news            # read what's there, then exit
+relay pull --topic demo.news --watch    # keep streaming new messages (Ctrl-C to stop)
+relay pull --topic demo.news --after 42 # only messages after id 42 (--json shows ids); also works with --watch</pre>
+<p><code>-m</code> sends text; <code>--file</code> sends the file's bytes typed by <code>--type</code>. Options: <code>--key &lt;file&gt;</code> /
+<code>RELAY_KEY_FILE</code> (default <code>~/.config/relay/key</code>), <code>--server</code>, <code>--db</code>. Without the default key file the CLI
+connects unproven, which works only where a permission list contains <code>"*"</code>. See the
+<a href="https://github.com/aaronp/relay#cli">README</a> for the full output format.</p>
+
+<p>Shared rooms need no grants. They connect unproven and sign with a separate chat key (<code>--chat-key &lt;file&gt;</code> or
+<code>RELAY_CHAT_KEY_FILE</code>, default <code>~/.config/relay/chat-key</code>, created on first use), never your login key.</p>
+<pre>relay room show --room "demo room" --code c0de      # the room's topic address
+relay send --room "demo room" --code c0de -m "hi"
+relay pull --room "demo room" --code c0de --watch   # &lt;time&gt; &lt;sender chat address&gt; &lt;text&gt;</pre>
+
+<h2 id="library">Library</h2>
+<pre>bun add @pritzlaff/relay-client        # or: npm install @pritzlaff/relay-client</pre>
+<p>Run a local server from a checkout of the repo (<code>make dev</code>). For a local try, open the topic to everyone first
+(real setups grant specific keys; see <a href="https://github.com/aaronp/relay#permissions">Permissions</a>). Topics are <code>group.topic</code>.</p>
+<pre>spacetime call -s relay-local aaronp-relay set_topic_keys demo.news write '["*"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["*"]'</pre>
+<pre>import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
+
+// `signer` is optional: omit it to connect unproven. Any { address, signMessage(text) } works, so an EVM wallet can sign.
+const signer = privateKeySigner(process.env.RELAY_KEY ?? generatePrivateKey());
+console.log('address:', signer.address);
+
+const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay', signer });
+
+// Send. A body is a string or bytes, up to 64 KiB including the envelope; pass { contentType } for bytes.
+await client.send('demo.news', 'first');
+await client.send('demo.news', 'second');
+await client.send('demo.news', 'third');
+
+// Pull: a one-off read, oldest first. Pass { afterId } with the last id you saw for the next page.
+const page = await client.pull('demo.news', { limit: 2 });
+console.log('pull:', page.map(msg => messageText(msg)));
+
+// Stream: existing messages first, then each new one as it arrives. Start it after the sends so the topic exists; it replays all 3.
+let seen = 0;
+const allSeen = new Promise&lt;void&gt;(resolve => {
+  const stop = client.watch(
+    'demo.news',
+    msg => {
+      console.log(`stream: ${msg.publicKey} ${messageText(msg)}`);
+      if (++seen === 3) { stop(); resolve(); }
+    },
+    err => console.error('watch failed:', err.message),
+  );
+});
+
+await allSeen;
+client.close();</pre>
+
+<h3>Following several topics</h3>
+<p><code>client.stream()</code> follows a set of topics you can change at any time, over one connection. Each message says which topic it came from.</p>
+<pre>const stream = client.stream(
+  msg => console.log(`${msg.topic}: ${messageText(msg)}`),
+  (err, addr) => console.error(addr, err.message),  // the topic has left the set
+);
+
+stream.add('demo.news');                     // from the beginning
+stream.add('demo.alerts', { from: 'now' });  // new messages only
+stream.add('demo.chat', { from: lastId });   // resume after a msg.id you saved (lastId is that msg.id, a bigint such as 42n)
+stream.remove('demo.alerts');
+stream.close();</pre>
+
+<h3>Shared topics (rooms)</h3>
+<p>A shared topic is an anonymous room: anyone who knows its phrase (and optional code) can read and post, and nobody else can. Posts are
+encrypted client-side, so the relay never sees the plaintext. Rooms ignore permissions. Limits: 4096 bytes a post, 60 posts a minute across the deployment, 5 MiB stored, and posts vanish after 1 hour
+(<code>client.limits()</code> shows the live values).</p>
+<pre>import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
+
+const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay' });  // unproven: the room needs no relay login
+const room = await client.shared('demo room', { code: 'c0de', identity: privateKeySigner(generatePrivateKey()) });
+await room.send('hi');
+const stop = room.watch(m =&gt; console.log(m.publicKey, messageText(m)));
+console.log(await room.pull());
+stop();
+client.close();</pre>
+
+<h2 id="built-on-relay">Built on relay</h2>
+<ul>
+  <li><a href="https://aaronp.github.io/chat/">Chat</a>: end-to-end encrypted rooms in the browser, built on shared topics.</li>
+  <li>Its terminal client, <code>@pritzlaff/chat-cli</code> (Node 22+), joins the same rooms from a terminal. A chat's Room settings show its join command.</li>
+</ul>
+<pre>npm install -g @pritzlaff/chat-cli
+chat join '&lt;a chat link&gt;'   # asks for the room's code, without echoing it</pre>
+<p class="muted"><a href="../">Web UI</a> · <a href="https://github.com/aaronp/relay#readme">README</a></p>
+</main>
+<script>
+document.querySelectorAll('pre').forEach(pre => {
+  const wrap = document.createElement('div'); wrap.className = 'block';
+  pre.replaceWith(wrap); wrap.append(pre);
+  const b = document.createElement('button'); b.textContent = 'Copy'; b.setAttribute('aria-live', 'polite');
+  b.setAttribute('aria-label', 'Copy: ' + pre.textContent.trim().split('\n').find(l => l && l[0] !== '#' && l.slice(0, 2) !== '//').slice(0, 40));
+  wrap.append(b);
+  const say = t => { b.textContent = t; setTimeout(() => b.textContent = 'Copy', 1500); };
+  b.onclick = () => navigator.clipboard.writeText(pre.textContent).then(() => say('Copied'), () => say('Copy failed'));
+});
+</script>
+</body>
+</html>

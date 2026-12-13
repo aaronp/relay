@@ -11,7 +11,7 @@ DEPLOY_DB     ?= aaronp-relay
 # The host clients dial for DEPLOY_SERVER; set_login binds logins to it (see README).
 DEPLOY_HOST   ?= maincloud.spacetimedb.com
 
-.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish bump-major bump-minor bump-patch admin-add admin-remove admin-list ensure-admin
+.PHONY: dev stop status dev-status build ui deploy undeploy show-token publish version bump-major bump-minor bump-patch admin-add admin-remove admin-list ensure-admin
 
 PORT       = $(lastword $(subst :, ,$(LISTEN)))
 listening  = lsof -ti tcp:$(1) -sTCP:LISTEN >/dev/null 2>&1
@@ -97,11 +97,16 @@ ensure-admin:
 admin-list:
 	spacetime sql -s $(ADMIN_SERVER) $(ADMIN_DB) "SELECT * FROM admin"
 
+## Show the release version (the client's and CLI's package.json, which `bump-*` keep in step)
+version:
+	@cv=$$(bun -p "require('./client/package.json').version"); lv=$$(bun -p "require('./cli/package.json').version"); \
+		echo "$$cv"; [ "$$cv" = "$$lv" ] || echo "warning: cli is $$lv"
+
 ## Bump the client and CLI to the next version together. Commit it, then run `make publish` to release it.
 bump-major bump-minor bump-patch:
 	@for pkg in client cli; do ( cd $$pkg && bun pm version $(@:bump-%=%) --no-git-tag-version ); done
 
-## Publish the client, then the CLI, to npm (needs NPM_TOKEN; .npmrc maps it to the registry). Skips any version
+## Publish the client, then the CLI, to npm (needs `npm login` once, as for any npm package). Skips any version
 ## that's already out; bump a package.json to release it. Then tags the commit v<version> (push the tag yourself).
 publish:
 	@git diff --quiet HEAD || { echo "commit first: the release is built from, and tagged at, HEAD"; exit 1; }
@@ -111,7 +116,6 @@ publish:
 		if npm view "$$spec" version 2>/dev/null | grep -q .; then \
 			echo "$$spec is already published"; \
 		else \
-			: "$${NPM_TOKEN:?set NPM_TOKEN to an npm access token to publish $$spec}"; \
 			bun publish; \
 		fi \
 	); done
