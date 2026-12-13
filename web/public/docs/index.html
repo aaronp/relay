@@ -133,8 +133,10 @@ client.close();</pre>
 <h2 id="built-on-relay">Built on relay</h2>
 <ul>
   <li><a href="https://aaronp.github.io/chat/">Chat</a>: end-to-end encrypted rooms in the browser, built on shared topics.</li>
-  <li>Its terminal client, <code>@pritzlaff/chat-cli</code>, is being built in the chat repo.</li>
+  <li>Its terminal client, <code>@pritzlaff/chat-cli</code> (Node 22+), joins the same rooms from a terminal. A chat's Room settings show its join command.</li>
 </ul>
+<pre>npm install -g @pritzlaff/chat-cli
+chat join '&lt;a chat link&gt;'   # asks for the room's code, without echoing it</pre>
 <p class="muted"><a href="../">Web UI</a> · <a href="https://github.com/aaronp/relay#readme">README</a></p>
 </main>
 <script>
