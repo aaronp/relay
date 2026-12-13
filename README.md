@@ -222,6 +222,8 @@ make ui      # then open http://127.0.0.1:5173
 CI's `pages` job publishes the UI to https://aaronp.github.io/relay/ after every passing push to `master`.
 There it connects to `wss://maincloud.spacetimedb.com` and the `aaronp-relay` database by default.
 
+Docs (install, CLI, library) are at https://aaronp.github.io/relay/docs/.
+
 One-time setup: in the repo, go to **Settings → Pages → Source** and choose **GitHub Actions**.
 
 **Security caveat:** every `aaronp.github.io/*` site shares that origin, so they also share its `localStorage`,
@@ -294,6 +296,8 @@ a terminal, the CLI also checks npm at most once a day and says when a newer ver
 (`RELAY_NO_UPDATE_CHECK=1` turns this off).
 
 ```sh
+curl -fsSL https://aaronp.github.io/relay/install.sh | bash   # installs Bun if needed, then the CLI
+# or, if you already have Bun:
 bun install -g @pritzlaff/relay-cli
 relay --version
 
