@@ -79,3 +79,23 @@ test('isFrame', async () => {
 test('oversized header', async () => {
   await expect(sealEnvelope('g.t', signer, new Uint8Array(), { contentType: 'x'.repeat(70000) })).rejects.toThrow('envelope header too large');
 });
+
+test('contentType cannot absorb the body (reframe attack)', async () => {
+  const frame = await sealEnvelope('g.t', signer, utf8('hello\nworld'), { contentType: 'text/plain', sentAt });
+  const len = (frame[5] << 8) | frame[6];
+  const moved = rebuild(frame.slice(0, 7 + len), h => ({ ...h, contentType: 'text/plain\nhello' }));
+  expect(openEnvelope('g.t', new Uint8Array([...moved, ...utf8('world')]))).toBeNull();
+});
+
+test('empty or control-char contentType and unsafe sentAt do not open', async () => {
+  const frame = await sealEnvelope('g.t', signer, utf8('hello'), { contentType: 'text/plain', sentAt });
+  expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, contentType: '' })))).toBeNull();
+  expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, contentType: 'text/\tplain' })))).toBeNull();
+  expect(openEnvelope('g.t', rebuild(frame, h => ({ ...h, sentAt: 1e21 })))).toBeNull();
+});
+
+test('seal rejects bad contentType and sentAt', async () => {
+  await expect(sealEnvelope('g.t', signer, utf8('x'), { contentType: 'a\nb' })).rejects.toThrow('invalid contentType');
+  await expect(sealEnvelope('g.t', signer, utf8('x'), { contentType: '' })).rejects.toThrow('invalid contentType');
+  await expect(sealEnvelope('g.t', signer, utf8('x'), { sentAt: 1.5 })).rejects.toThrow('invalid sentAt');
+});

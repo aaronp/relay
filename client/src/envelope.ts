@@ -7,6 +7,9 @@ export type Opened = { publicKey: string; sentAt: number; contentType?: string; 
 const MAGIC = [0x00, 0x72, 0x6c, 0x79]; // "\0rly"
 const enc = new TextEncoder();
 
+/** contentType is joined into the digest with \n, so it must not carry control chars (or the body/type boundary could move). */
+const validType = (t: unknown) => t === undefined || (typeof t === 'string' && t !== '' && !/[\u0000-\u001f\u007f]/.test(t));
+
 export const isFrame = (bytes: Uint8Array): boolean => MAGIC.every((b, i) => bytes[i] === b);
 
 export const envelopeDigest = (topic: string, sentAt: number, contentType: string | undefined, body: Uint8Array): string =>
@@ -15,6 +18,8 @@ export const envelopeDigest = (topic: string, sentAt: number, contentType: strin
 export async function sealEnvelope(topic: string, signer: Signer, body: Uint8Array,
   opts: { contentType?: string; sentAt?: number } = {}): Promise<Uint8Array> {
   const { contentType, sentAt = Date.now() } = opts;
+  if (!validType(contentType)) throw new Error('invalid contentType');
+  if (!Number.isSafeInteger(sentAt)) throw new Error('invalid sentAt');
   const digest = envelopeDigest(topic, sentAt, contentType, body);
   const header = enc.encode(JSON.stringify({ publicKey: signer.address.toLowerCase(), sentAt, contentType, digest, signature: await signer.signMessage(digest) }));
   if (header.length > 0xffff) throw new Error('envelope header too large');
@@ -29,8 +34,8 @@ export function openEnvelope(topic: string, frame: Uint8Array): Opened | null {
     if (end > frame.length) return null;
     const h = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame.subarray(7, end)));
     const { publicKey, sentAt, contentType, digest, signature } = h ?? {};
-    if (typeof publicKey !== 'string' || typeof digest !== 'string' || typeof signature !== 'string' || !Number.isInteger(sentAt)
-      || (contentType !== undefined && typeof contentType !== 'string')) return null;
+    if (typeof publicKey !== 'string' || typeof digest !== 'string' || typeof signature !== 'string' || !Number.isSafeInteger(sentAt)
+      || !validType(contentType)) return null;
     const body = frame.slice(end);
     if (digest !== envelopeDigest(topic, sentAt, contentType, body)) return null;
     const signer = recoverAddress(digest, signature);

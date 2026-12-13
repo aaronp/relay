@@ -65,7 +65,7 @@ const DEFAULT_LIMITS: Record<Kind, Limits> = {
   shared: { maxPayload: 4096, perMinute: 60, maxStoredBytes: 5242880, retentionSecs: 3600 },
 };
 
-/** sentAt is the server's receive time; the sender's own clock only feeds the signed hash. */
+/** sentAt is the server's receive time; the sender's own clock only feeds the signed digest. */
 export type SharedMessage = { id: bigint; publicKey: string; content: string; sentAt: Date };
 export type SharedTopic = {
   address: string;
@@ -194,7 +194,7 @@ export class Client {
   async shared(phrase: string, opts: { code?: string; identity: Signer }): Promise<SharedTopic> {
     const keys = await deriveShared(phrase, opts.code);
     const { address } = keys;
-    /** Decrypts and verifies in order; drops failures and (signer, hash) pairs already in `seen`. Signatures are malleable, so not keyed on them. */
+    /** Decrypts and verifies in order; drops failures and (signer, digest) pairs already in `seen`. Signatures are malleable, so not keyed on them. */
     const open = async (rows: Envelope[], seen: Set<string>) => {
       const out: SharedMessage[] = [];
       for (const e of rows) {
