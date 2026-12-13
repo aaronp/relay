@@ -110,7 +110,7 @@ client.close();</pre>
 
 stream.add('demo.news');                     // from the beginning
 stream.add('demo.alerts', { from: 'now' });  // new messages only
-stream.add('demo.chat', { from: lastId });   // resume after a msg.id you saved (lastId is a number)
+stream.add('demo.chat', { from: lastId });   // resume after a msg.id you saved (lastId is that msg.id, a bigint such as 42n)
 stream.remove('demo.alerts');
 stream.close();</pre>
 
