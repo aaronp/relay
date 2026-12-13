@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { Client, Envelope } from '@pritzlaff/relay-client';
-import { displayPayload } from './format';
+import type { Client, Message } from '@pritzlaff/relay-client';
+import { displayBody, shortAddr } from './format';
 import { Status, useAction } from './ui';
 
 type Props = { client: Client | null; topic?: { address: string } };
 
 export function TopicPane({ client, topic }: Props) {
-  const [messages, setMessages] = useState<Envelope[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string>();
   const [text, setText] = useState('');
@@ -64,9 +64,11 @@ export function TopicPane({ client, topic }: Props) {
         {messages.map(m => (
           <li key={String(m.id)}>
             <span className="time">{m.sentAt.toLocaleTimeString()}</span>
-            <span className="sender">{m.sender}</span>
-            <span className="text">{shared ? <em className="muted">encrypted</em> : displayPayload(m.payload)}</span>
-            <div className="meta">#{String(m.id)} · digest {m.digest.slice(0, 12)}… · {m.payload.length} bytes</div>
+            <span className="sender" title={m.publicKey}>{shortAddr(m.publicKey)}</span>
+            <span className={m.signed ? 'badge yes' : 'badge'}>{m.signed ? 'signed' : 'unsigned'}</span>
+            {m.contentType && <span className="meta"> {m.contentType}</span>}
+            <span className="text">{shared ? <em className="muted">encrypted</em> : displayBody(m)}</span>
+            <div className="meta">#{String(m.id)} · digest {m.digest.slice(0, 12)}… · {m.bytes.length} bytes</div>
           </li>
         ))}
         {!messages.length && <li className="muted">no messages shown</li>}
@@ -75,7 +77,7 @@ export function TopicPane({ client, topic }: Props) {
       {!shared && <><form className="row" onSubmit={e => {
         e.preventDefault();
         send.run(async () => {
-          await need().send(topic.address, new TextEncoder().encode(text));
+          await need().send(topic.address, text);
           setText('');
         });
       }}>

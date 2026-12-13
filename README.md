@@ -2,9 +2,10 @@
 
 Topics on [SpacetimeDB](https://spacetimedb.com) with key-based access. You identify with a secp256k1 key
 (your identity is its EVM address) and each topic's read and write permissions are lists of addresses, set
-by the module publisher or an admin, optionally served from a URL. Messages are opaque bytes in an envelope:
-`{ id, group, topic, sentAt, sender, digest, payload }`. The server sets `sentAt`, `sender` (your address) and
-`digest` (SHA-256 hex of the payload). Topics appear when something is first sent to them.
+by the module publisher or an admin, optionally served from a URL. Messages are opaque bytes; the client wraps
+each one in a signed [envelope](#message-envelope) and returns a `Message`
+(`{ id, topic, group, sentAt, sender, signed, publicKey, digest, bytes, … }`). The server sets `sentAt` and
+`sender` (your address). Topics appear when something is first sent to them.
 
 - **Try it in the browser:** [aaronp.github.io/relay](https://aaronp.github.io/relay/), the hosted reference UI
 - **Use it from your app:** [`@pritzlaff/relay-client`](https://www.npmjs.com/package/@pritzlaff/relay-client), see [Library](#library)
@@ -98,12 +99,12 @@ and signed by the room key outside; the relay checks only the outer signature, s
 `anonymous` and never sees the plaintext. Shared topics ignore permissions and the permission URL.
 
 ```ts
-import { connect, generatePrivateKey, privateKeySigner } from '@pritzlaff/relay-client';
+import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
 
 const client = await connect({ uri, db });                    // unproven: the room needs no relay login
 const room = await client.shared('demo room', { code: 'c0de', identity: privateKeySigner(generatePrivateKey()) });
-await room.send('hi');                                         // rejects with the server's text (busy, full, too large)
-const stop = room.watch(m => console.log(m.publicKey, m.content)); // history, then live; verified and deduped
+await room.send('hi');                                         // or bytes + { contentType }; rejects with the server's text (busy, full, too large)
+const stop = room.watch(m => console.log(m.publicKey, messageText(m))); // history, then live; verified and deduped
 console.log(await room.pull());                                // [] for an empty or unknown room
 ```
 
@@ -117,6 +118,54 @@ Limits apply per kind of topic, and the budget is shared by every topic of that 
 | shared | 4096 | 60 | 5242880 (5 MiB) | 3600 |
 
 Expired messages, and shared topics left empty, are removed every 10 s.
+
+## Message envelope
+
+With a signer, `client.send` and `room.send` wrap the body in a signed frame, so a reader can check who wrote a
+message without trusting the server. Rooms encrypt the frame; permissioned topics store it as the payload.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic `00 72 6c 79` (`"\0rly"`) |
+| 4 | 1 | version `01` |
+| 5 | 2 | header length `H`, unsigned big-endian |
+| 7 | `H` | header: UTF-8 JSON `{ "publicKey", "sentAt", "contentType"?, "digest", "signature" }` |
+| 7+`H` | rest | body: the raw bytes |
+
+- `publicKey` is the sender's lowercase `0x` address. `sentAt` is the sender's clock in integer milliseconds and
+  must be a safe integer (`Number.isSafeInteger`). `contentType` is optional (absent means unknown, treated as
+  `application/octet-stream`); when present it must be non-empty with no control characters (U+0000 to U+001F,
+  U+007F). `digest` is lowercase hex; `signature` is the EIP-191 `personal_sign` of the text `digest`.
+- The digest binds the frame to one topic (`group.topic`, or the room's `0x` address), so it can't be replayed
+  onto another:
+
+  ```
+  digest = sha256hex( utf8("relay envelope v1\n" + topic + "\n" + sentAt + "\n" + (contentType ?? "") + "\n") ‖ body )
+  ```
+
+**Verification** (`openEnvelope(topic, frame)`, which never throws) drops the frame when the version isn't `01`,
+the header doesn't parse or a field has the wrong type, the digest doesn't match, or the recovered signer isn't
+`publicKey`. Unknown header fields are ignored (and are not signed). On a permissioned topic a frame whose signer
+isn't the server's recorded `sender` is dropped too, since it may be another sender's message reposted. In rooms,
+only verified frames are returned.
+
+**Unsigned and legacy payloads.** A permissioned payload that doesn't start with the magic (written before 2.0,
+or by an unproven sender) is returned with `signed: false`, `publicKey` set to the server's `sender`, and the
+whole payload as `bytes`.
+
+**What a signature guarantees: authorship only.** It shows who wrote the message and that it wasn't altered or
+moved to another topic. It does not show freshness or uniqueness: a server, or the same writer, can store a valid
+frame twice, and both copies show as signed. Apps that care should deduplicate on `publicKey:digest`. Rooms
+already drop duplicates within each `pull` or `watch`.
+
+### Migrating from 1.x
+
+- `Envelope` and `SharedMessage` are now one type, `Message`.
+- `payload` is now `bytes`; a room's `content` is now `messageText(m)`.
+- `send` accepts a string or bytes, plus `{ contentType }`.
+- Every 2.0 post is framed, so 1.x readers see the frame bytes; upgrade readers first. Room posts in the 1.x
+  format are dropped as unreadable.
+- The server is unchanged: no redeploy is needed.
 
 ## Run locally
 
@@ -279,7 +328,7 @@ spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["<add
 Save this as `relay-demo.ts` and run `bun relay-demo.ts`.
 
 ```ts
-import { connect, generatePrivateKey, privateKeySigner } from '@pritzlaff/relay-client';
+import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
 
 // Persist your key somewhere safe in a real app. `signer` is optional: omit it to connect unproven.
 const signer = privateKeySigner(process.env.RELAY_KEY ?? generatePrivateKey());
@@ -287,36 +336,34 @@ console.log('address:', signer.address);
 
 const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay', signer });
 
-const encode = (text: string) => new TextEncoder().encode(text);
-const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
-
 // Stream: existing messages first, then each new one as it arrives. Topics are `group.topic`.
 let seen = 0;
 const allSeen = new Promise<void>(resolve => {
   const stop = client.watch(
     'demo.news',
     msg => {
-      console.log(`stream: ${msg.sender} ${decode(msg.payload)}`);
+      console.log(`stream: ${msg.publicKey} ${messageText(msg)}`);
       if (++seen === 3) { stop(); resolve(); }
     },
     err => console.error('watch failed:', err.message),
   );
 });
 
-// Send. Payloads are bytes, up to 64 KiB. The topic appears when the first message arrives.
-await client.send('demo.news', encode('first'));
-await client.send('demo.news', encode('second'));
-await client.send('demo.news', encode('third'));
+// Send. A body is a string or bytes, up to 64 KiB including the envelope; pass { contentType } for bytes.
+// The topic appears when the first message arrives.
+await client.send('demo.news', 'first');
+await client.send('demo.news', 'second');
+await client.send('demo.news', 'third');
 
 console.log(await client.listTopics('demo'));
 
 // Pull: a one-off read, oldest first.
 const page = await client.pull('demo.news', { limit: 2 });
-console.log('pull:', page.map(msg => decode(msg.payload)));
+console.log('pull:', page.map(msg => messageText(msg)));
 
 // Pull the next page by passing the last id you saw.
 const rest = await client.pull('demo.news', { afterId: page.at(-1)!.id });
-console.log('next:', rest.map(msg => decode(msg.payload)));
+console.log('next:', rest.map(msg => messageText(msg)));
 
 await allSeen;
 client.close();
@@ -332,7 +379,7 @@ message says which topic it came from (`msg.group`, `msg.topic`).
 
 ```ts
 const stream = client.stream(
-  msg => console.log(`${msg.group}.${msg.topic}: ${decode(msg.payload)}`),
+  msg => console.log(`${msg.group}.${msg.topic}: ${messageText(msg)}`),
   (err, addr) => console.error(addr, err.message),  // the topic has left the set
 );
 

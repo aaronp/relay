@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { connect, privateKeySigner, type Client, type Limits, type SharedMessage, type SharedTopic } from '@pritzlaff/relay-client';
-import { formatBytes, shortAddr } from './format';
+import { connect, privateKeySigner, type Client, type Limits, type Message, type SharedTopic } from '@pritzlaff/relay-client';
+import { displayBody, formatBytes, shortAddr } from './format';
 import { loadChatKey, newChatKey, parseRoomLink, randomCode, randomPhrase, roomLink } from './session';
 import { Field, Status, useAction } from './ui';
 
@@ -11,7 +11,7 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
   const [phrase, setPhrase] = useState(initial?.phrase ?? '');
   const [code, setCode] = useState(initial?.code ?? '');
   const [room, setRoom] = useState<{ topic: SharedTopic; phrase: string; code: string; me: string }>();
-  const [messages, setMessages] = useState<SharedMessage[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [limits, setLimits] = useState<Limits>();
   const [text, setText] = useState('');
   const [qr, setQr] = useState('');
@@ -105,7 +105,7 @@ export function RoomsPane({ server, db, focused }: { server: string; db: string;
               <li key={String(m.id)}>
                 <span className="time">{m.sentAt.toLocaleTimeString()}</span>
                 <span className="sender">{lower(m.publicKey) === lower(room.me) ? 'you' : shortAddr(m.publicKey)}</span>
-                <span className="text">{m.content}</span>
+                <span className="text">{displayBody(m)}</span>
               </li>
             ))}
             <li ref={end} />
