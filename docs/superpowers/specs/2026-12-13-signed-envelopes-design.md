@@ -73,11 +73,13 @@ offset  size  field
   - `publicKey`: the sender's lowercase `0x` address.
   - `sentAt`: the sender's clock, as integer milliseconds.
   - `contentType`: optional. Absent means unknown (`application/octet-stream`).
-    When present it must be non-empty and contain no control characters (U+0000–U+001F, U+007F): the digest
+    When present it must be non-empty and contain no control characters (U+0000–U+001F, U+007F) and no lone surrogates: the digest
     separates fields with `\n`, so a newline in it would let the body/type boundary move under a valid signature.
   - `sentAt` must be a safe integer (`Number.isSafeInteger`), so it always prints as plain decimal.
   - `digest`: lowercase hex.
-  - `signature`: the EIP-191 `personal_sign` of the text `digest`, as in rooms today.
+  - `signature`: the EIP-191 `personal_sign` of the text `relay envelope v1\ndigest: <digest>`, labelled like the login
+    and room texts so a wallet user can recognise what they are signing.
+  - Duplicate header keys: the last one wins (as `JSON.parse` does); verifiers in other languages must do the same.
 - **Digest:**
 
   ```
@@ -97,6 +99,8 @@ offset  size  field
   - the recovered signer isn't `publicKey`.
 - Otherwise it returns `{ publicKey: recovered, sentAt, contentType, digest, signature, body }`.
 - It never throws.
+- **Binding is by topic name, not by relay**: a frame verifies on the same `group.topic` (or room address) on any
+  relay. Room addresses (`0x…`, no dot) and `group.topic` names never overlap.
 - **Unknown header fields are ignored** *(my call)*, so later optional fields can be added within version 01 and older
   2.x clients keep reading. Such fields are not covered by the digest, so anything that must be signed needs a new
   version.
