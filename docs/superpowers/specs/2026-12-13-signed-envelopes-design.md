@@ -73,6 +73,9 @@ offset  size  field
   - `publicKey`: the sender's lowercase `0x` address.
   - `sentAt`: the sender's clock, as integer milliseconds.
   - `contentType`: optional. Absent means unknown (`application/octet-stream`).
+    When present it must be non-empty and contain no control characters (U+0000–U+001F, U+007F): the digest
+    separates fields with `\n`, so a newline in it would let the body/type boundary move under a valid signature.
+  - `sentAt` must be a safe integer (`Number.isSafeInteger`), so it always prints as plain decimal.
   - `digest`: lowercase hex.
   - `signature`: the EIP-191 `personal_sign` of the text `digest`, as in rooms today.
 - **Digest:**
