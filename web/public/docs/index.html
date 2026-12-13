@@ -66,19 +66,30 @@ relay pull --room "demo room" --code c0de --watch   # &lt;time&gt; &lt;sender ch
 
 <h2 id="library">Library</h2>
 <pre>bun add @pritzlaff/relay-client        # or: npm install @pritzlaff/relay-client</pre>
-<p>Run a local server from a checkout of the repo (<code>make dev</code>) and grant your key access first; see
-<a href="https://github.com/aaronp/relay#permissions">Permissions</a>. Topics are <code>group.topic</code>.</p>
+<p>Run a local server from a checkout of the repo (<code>make dev</code>). For a local try, open the topic to everyone first
+(real setups grant specific keys; see <a href="https://github.com/aaronp/relay#permissions">Permissions</a>). Topics are <code>group.topic</code>.</p>
+<pre>spacetime call -s relay-local aaronp-relay set_topic_keys demo.news write '["*"]'
+spacetime call -s relay-local aaronp-relay set_topic_keys demo.news read '["*"]'</pre>
 <pre>import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
 
-// `signer` is optional: omit it to connect unproven.
+// `signer` is optional: omit it to connect unproven. Any { address, signMessage(text) } works, so an EVM wallet can sign.
 const signer = privateKeySigner(process.env.RELAY_KEY ?? generatePrivateKey());
 console.log('address:', signer.address);
 
 const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay', signer });
 
-// Stream: existing messages first, then each new one as it arrives.
+// Send. A body is a string or bytes, up to 64 KiB including the envelope; pass { contentType } for bytes.
+await client.send('demo.news', 'first');
+await client.send('demo.news', 'second');
+await client.send('demo.news', 'third');
+
+// Pull: a one-off read, oldest first. Pass { afterId } with the last id you saw for the next page.
+const page = await client.pull('demo.news', { limit: 2 });
+console.log('pull:', page.map(msg => messageText(msg)));
+
+// Stream: existing messages first, then each new one as it arrives. Start it after the sends so the topic exists; it replays all 3.
 let seen = 0;
-const allSeen = new Promise<void>(resolve => {
+const allSeen = new Promise&lt;void&gt;(resolve => {
   const stop = client.watch(
     'demo.news',
     msg => {
@@ -89,22 +100,13 @@ const allSeen = new Promise<void>(resolve => {
   );
 });
 
-// Send. A body is a string or bytes, up to 64 KiB including the envelope; pass { contentType } for bytes.
-await client.send('demo.news', 'first');
-await client.send('demo.news', 'second');
-await client.send('demo.news', 'third');
-
-// Pull: a one-off read, oldest first. Pass the last id you saw for the next page.
-const page = await client.pull('demo.news', { limit: 2 });
-console.log('pull:', page.map(msg => messageText(msg)));
-
 await allSeen;
 client.close();</pre>
 
 <h3>Following several topics</h3>
 <p><code>client.stream()</code> follows a set of topics you can change at any time, over one connection. Each message says which topic it came from.</p>
 <pre>const stream = client.stream(
-  msg => console.log(`${msg.group}.${msg.topic}: ${messageText(msg)}`),
+  msg => console.log(`${msg.topic}: ${messageText(msg)}`),
   (err, addr) => console.error(addr, err.message),  // the topic has left the set
 );
 
@@ -116,7 +118,8 @@ stream.close();</pre>
 
 <h3>Shared topics (rooms)</h3>
 <p>A shared topic is an anonymous room: anyone who knows its phrase (and optional code) can read and post, and nobody else can. Posts are
-encrypted client-side, so the relay never sees the plaintext. Rooms ignore permissions.</p>
+encrypted client-side, so the relay never sees the plaintext. Rooms ignore permissions. Limits: 4096 bytes a post, 60 posts a minute across the deployment, 5 MiB stored, and posts vanish after 1 hour
+(<code>client.limits()</code> shows the live values).</p>
 <pre>import { connect, generatePrivateKey, messageText, privateKeySigner } from '@pritzlaff/relay-client';
 
 const client = await connect({ uri: 'ws://127.0.0.1:3025', db: 'aaronp-relay' });  // unproven: the room needs no relay login
@@ -130,8 +133,7 @@ client.close();</pre>
 <h2 id="built-on-relay">Built on relay</h2>
 <ul>
   <li><a href="https://aaronp.github.io/chat/">Chat</a>: end-to-end encrypted rooms in the browser, built on shared topics.</li>
-  <li>Its terminal client, coming soon:
-<pre>npx @pritzlaff/chat-cli join &lt;link&gt;</pre></li>
+  <li>Its terminal client, <code>@pritzlaff/chat-cli</code>, is being built in the chat repo.</li>
 </ul>
 <p class="muted"><a href="../">Web UI</a> · <a href="https://github.com/aaronp/relay#readme">README</a></p>
 </main>
